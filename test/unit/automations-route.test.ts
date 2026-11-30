@@ -17,7 +17,7 @@ import { tasksRoutes } from '../../server/src/http/routes/tasks.js';
 const withErrors = (hono: Hono) => hono.onError((err, c) => (err instanceof HttpError ? c.json({ error: err.message, ...err.extra }, err.status as 400) : c.json({ error: err.message }, 500)));
 
 const RULE = { name: 'team', on: 'pr_open', repos: ['acme/a'], where: { authors: ['alice'] }, do: { pipeline: 'review-pr' } };
-const FULL = { name: 'team', enabled: true, on: 'pr_open', repos: ['acme/a'], where: { authors: ['alice'], draft: false, base: [] }, do: { pipeline: 'review-pr', review_mode: 'line' }, limit: { per_tick: 2 } };
+const FULL = { name: 'team', enabled: true, on: 'pr_open', repos: ['acme/a'], where: { authors: ['alice'], draft: false, base: [] }, do: { pipeline: 'review-pr', review_mode: 'line', approve_on_clean: false }, limit: { per_tick: 2 } };
 const { name: _name, ...FIELDS } = FULL;
 
 /** An app on a real config.yaml, so a write that should not have happened would show in the file. */
@@ -92,7 +92,7 @@ describe('automation routes', () => {
     await call('POST', '/automations', RULE);
     await call('POST', '/automations', { ...RULE, name: 'other' });
 
-    const edited = { ...FIELDS, where: { authors: ['alice', 'bob'], draft: true, base: ['main'] }, do: { pipeline: 'review-pr', review_mode: 'conceptual' }, limit: { per_tick: 5 } };
+    const edited = { ...FIELDS, where: { authors: ['alice', 'bob'], draft: true, base: ['main'] }, do: { pipeline: 'review-pr', review_mode: 'conceptual', approve_on_clean: true }, limit: { per_tick: 5 } };
     const res = await call('PUT', '/automations/team', edited);
     expect(res.status).toBe(200);
     expect(res.json).toEqual({ ...edited, name: 'team', ledgerCount: 0 });
@@ -168,7 +168,7 @@ describe('automation routes', () => {
     // a row whose task is gone still shows, without the task
     app.store.insertLedger({ automation: 'team', eventKey: 'acme/a#99', taskId: 't_gone', createdAt: '2020-01-01T00:00:00.000Z' });
     expect((await call('GET', '/automations/team/ledger')).json).toEqual({ entries: [
-      { eventKey: `acme/a#${n}`, taskId, createdAt: expect.any(String), task: { title: 'Add the feature', status: 'pr_open' } },
+      { eventKey: `acme/a#${n}`, taskId, createdAt: expect.any(String), task: { title: 'Add the feature', status: 'waiting_hil' } },   // a clean review, held for a human
       { eventKey: 'acme/a#99', taskId: 't_gone', createdAt: '2020-01-01T00:00:00.000Z', task: null },
     ] });
 
@@ -183,9 +183,10 @@ describe('automation routes', () => {
   it('deletes a rule and keeps its ledger, so the same name never fires twice for a pull request', async () => {
     const { app, repo, gh, call, onDisk, configPath } = setup('sdlc-auto-route-delete-');
     someonesPr(repo, gh);
-    await call('POST', '/automations', RULE);
+    await call('POST', '/automations', { ...RULE, do: { pipeline: 'review-pr', approve_on_clean: true } });   // so the task finishes and can be closed
     const r = await runAutomations(app);
     await app.engine.advance(r.created[0]!.taskId);
+    expect(app.store.getTask(r.created[0]!.taskId)).toMatchObject({ approveOnClean: true, status: 'pr_open' });
     await app.engine.closeTask(r.created[0]!.taskId);
 
     const del = await call('DELETE', '/automations/team');

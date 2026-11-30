@@ -48,13 +48,14 @@ const prOpen: EventSource = {
 };
 
 /**
- * Starts an ordinary task on the pull request with the rule's pipeline. `approveOnClean` is deliberately not passed:
- * the task behaves exactly like one created by hand, including the default that a clean review approves the PR.
+ * Starts an ordinary task on the pull request with the rule's pipeline. Unlike a task created by hand, it does not
+ * approve the pull request after a clean review unless the rule says so (`do.approve_on_clean`): nobody looked at
+ * this pull request before the rule picked it up, so by default the task stops at the human checkpoint.
  */
 const startTask: Action = {
   async run(rule, event, app) {
     try {
-      return (await app.engine.createTask({ repoPath: event.repoPath, prNumber: event.prNumber, pipeline: rule.do.pipeline, reviewMode: rule.do.review_mode })).id;
+      return (await app.engine.createTask({ repoPath: event.repoPath, prNumber: event.prNumber, pipeline: rule.do.pipeline, reviewMode: rule.do.review_mode, approveOnClean: rule.do.approve_on_clean })).id;
     } catch (e) {
       // somebody (or another rule) already works on this pull request; when that task is over, the rule gets its turn
       if (e instanceof PrAttachedError) return null;

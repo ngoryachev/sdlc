@@ -143,4 +143,25 @@ describe('automations: a pull request that can never be turned into a task', () 
     for (let i = 0; i < 3; i++) started.push(...(await tick()).created.map((c) => c.eventKey));
     expect(started).toEqual([`acme/a#${good}`]);
   });
+
+  it('retrying it on every tick leaves nothing behind: no task, no worktree, no branch', async () => {
+    const { repo, gh, app, pr, tick } = setup('sdlc-auto-edge-residue-', [rule('team', ['acme/a'], { per_tick: 1 })]);
+    // failures are no longer bounded per tick, so every one of them is attempted on every tick
+    const bad = ['fork-one', 'fork-two', 'fork-three'].map((b) => unstartable(gh, b));
+    const good = [pr('good-one'), pr('good-two')];
+
+    const perTick: string[][] = [];
+    for (let i = 0; i < 4; i++) {
+      const r = await tick();
+      perTick.push(r.created.map((c) => c.eventKey));
+      expect(r.errors).toHaveLength(bad.length);   // one line per failing pull request, every tick
+    }
+    // per_tick still bounds what is started, and the failures in front do not use it up
+    expect(perTick).toEqual([[`acme/a#${good[0]}`], [`acme/a#${good[1]}`], [], []]);
+    expect(app.store.listTasks().map((t) => t.prNumber).sort()).toEqual(good);
+    for (const n of bad) expect(app.store.hasLedger('team', `acme/a#${n}`)).toBe(false);
+    // the main checkout plus one worktree per started task; the local branches are those two plus main
+    expect(sh(repo, ['worktree', 'list', '--porcelain']).split('\n').filter((l) => l.startsWith('worktree '))).toHaveLength(1 + good.length);
+    expect(sh(repo, ['branch', '--format=%(refname:short)']).split('\n').filter(Boolean).sort()).toEqual(['good-one', 'good-two', 'main']);
+  });
 });

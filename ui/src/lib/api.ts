@@ -26,7 +26,7 @@ export interface ModelsConfig { default?: string; effort?: EffortLevel; phases: 
 export interface Config { publicUrl: string; repos: { name: string; path: string; ghUser: string | null; jiraUrl: string | null; files: RepoFileMeta[] }[]; reposDir: string; prSyncInterval: string; defaultPipeline: string; maxParallelTasks: number; maxLoops: number; recheckScope: 'delta' | 'full'; prFeedbackFrom: 'collaborators' | 'anyone'; taskBudgetUsd: number | 'off'; limits: { phases: 'pipeline' | 'off' }; mergeMethod: 'merge' | 'squash' | 'rebase'; cleanup: string; models: ModelsConfig; telegram: { enabled: boolean; configured: boolean; chatId: string | null } }
 export type ConfigPatch = Partial<Pick<Config, 'limits' | 'mergeMethod' | 'cleanup' | 'models'>> & { default_pipeline?: string; max_parallel_tasks?: number; task_budget_usd?: number | 'off'; merge_method?: string };
 /** An automation rule, in the config format: open pull requests by `where.authors` in `repos` get a task with `do.pipeline`. */
-export interface Automation { name: string; enabled: boolean; on: 'pr_open'; repos: string[]; where: { authors: string[]; draft: boolean; base: string[] }; do: { pipeline: string; review_mode: 'conceptual' | 'line' }; limit: { per_tick: number } }
+export interface Automation { name: string; enabled: boolean; on: 'pr_open'; repos: string[]; where: { authors: string[]; draft: boolean; base: string[] }; do: { pipeline: string; review_mode: 'conceptual' | 'line'; approve_on_clean: boolean }; limit: { per_tick: number } }
 /** `ledgerCount`: how many tasks the rule has started so far. */
 export type AutomationRow = Automation & { ledgerCount: number };
 /** One firing of a rule; `task` is null when the task no longer exists. */
