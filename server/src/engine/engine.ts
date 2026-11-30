@@ -103,7 +103,7 @@ export class Engine {
     if (input.prNumber) {
       pr = await this.d.github.prView(repoPath, input.prNumber, auth);
       if (pr.state !== 'OPEN') throw new HttpError(409, `PR #${input.prNumber} is ${pr.state}`);
-      if (store.listTasks().some((t) => t.prNumber === pr!.number && t.repoPath === repoPath && !['failed', 'aborted', 'merged', 'closed'].includes(t.status))) throw new HttpError(409, `PR #${pr.number} is already attached to a task`);
+      if (store.listTasks().some((t) => t.prNumber === pr!.number && t.repoPath === repoPath && !['failed', 'aborted', 'merged', 'closed'].includes(t.status))) throw new PrAttachedError(pr.number);
     }
     if (spec.wait_for_feedback && !pr) throw new HttpError(400, `pipeline ${spec.name} works on an existing pull request: pass its number`);
 
@@ -1358,6 +1358,8 @@ async function runSetup(repoConfig: RepoConfig, cwd: string, fileEnv: Record<str
 }
 
 export class HttpError extends Error { constructor(public status: number, message: string, public extra: Record<string, unknown> = {}) { super(message); } }
+/** The pull request already belongs to a task that is not over. Its own class so a caller (automations) can tell it from other refusals without reading the message. */
+export class PrAttachedError extends HttpError { constructor(prNumber: number) { super(409, `PR #${prNumber} is already attached to a task`); } }
 
 export function snapshot(run: PipelineRun): { spec: PipelineSpec; loaded: LoadedPipeline; seg: { fromIdx: number; toIdx: number } } {
   const s = run.pipelineSnapshot as { spec: unknown; baseDir: string; filePath: string; from?: string; to?: string };

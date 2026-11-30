@@ -47,7 +47,9 @@ export function tasksRoutes(app: App) {
     if (run) { try { const { spec, seg } = snapshot(run); segment = { from: spec.phases[seg.fromIdx]!.name, to: spec.phases[seg.toIdx]!.name }; role = roleOf(spec, seg); } catch { /* snapshot of an older schema */ } }
     // ready URLs, not the pieces: the Jira base lives in the config and "is the branch pushed" in the event history
     const { jiraUrl, branchUrl } = taskLinks(app, t);
-    return c.json({ task: t, run, segment, role, phaseRuns: store.phaseRunsForTask(t.id), openHil: store.openHilForTask(t.id), worktreeExists: fs.existsSync(path.join(t.worktreePath, '.git')), baseChain: baseChain(app, t), children, jiraUrl, branchUrl });
+    return c.json({ task: t, run, segment, role, phaseRuns: store.phaseRunsForTask(t.id), openHil: store.openHilForTask(t.id), worktreeExists: fs.existsSync(path.join(t.worktreePath, '.git')), baseChain: baseChain(app, t), children, jiraUrl, branchUrl,
+      // the rule that started this task, when one did
+      automation: store.ledgerByTask(t.id)?.automation ?? null });
   });
   r.post('/tasks/:id/pr', async (c) => {
     const b = z.object({ title: z.string().optional(), draft: z.boolean().optional() }).parse(await c.req.json().catch(() => ({})));

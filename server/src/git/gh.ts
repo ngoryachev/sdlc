@@ -14,6 +14,8 @@ export interface GhRepo { slug: string; description: string; isFork: boolean; is
 /** `reviewDecision` is GitHub's verdict over the whole PR: `APPROVED`, `CHANGES_REQUESTED`, `REVIEW_REQUIRED`, or empty when no review happened. */
 /** `author`: the GitHub account that opened the PR; GitHub refuses an approval from that same account (422). */
 export interface PrInfo { number: number; url: string; title: string; body: string; headRefName: string; baseRefName: string; state: string; isDraft: boolean; headRefOid?: string; reviewDecision?: string; author?: { login: string } }
+/** One open pull request as `gh pr list` reports it; `reviews` are the submitted (and the viewer's pending) reviews. */
+export interface PrListItem { number: number; url: string; title: string; author: { login: string } | null; isDraft: boolean; baseRefName: string; headRefName: string; reviews: { author: { login: string } | null; state: string }[] }
 export interface PrComment { id: string; author: string; body: string; path?: string; line?: number; url: string; reviewState?: string; createdAt: string; association?: string }
 export type MergeMethod = 'merge' | 'squash' | 'rebase';
 export type ReviewEventName = 'COMMENT' | 'APPROVE' | 'REQUEST_CHANGES';
@@ -31,6 +33,8 @@ export interface GitHub {
   repoBranches(slug: string, auth: RepoAuth): Promise<string[]>;
   clone(slug: string, dest: string, auth: RepoAuth): Promise<void>;
   prView(cwd: string, number: number, auth: RepoAuth): Promise<PrInfo>;
+  /** Open pull requests of the repository (the newest 200). */
+  prList(cwd: string, auth: RepoAuth): Promise<PrListItem[]>;
   prCreate(o: { cwd: string; head: string; base: string; title: string; body: string; draft: boolean }, auth: RepoAuth): Promise<{ url: string; number: number }>;
   prMerge(cwd: string, number: number, method: MergeMethod, auth: RepoAuth): Promise<void>;
   prEditBase(cwd: string, number: number, base: string, auth: RepoAuth): Promise<void>;
@@ -159,6 +163,11 @@ export class GhCli implements GitHub {
   async prView(cwd: string, number: number, auth: RepoAuth): Promise<PrInfo> {
     const repo = await this.prRepo(cwd, auth);
     return JSON.parse(await gh(['pr', 'view', String(number), '--repo', repo, '--json', 'number,url,title,body,headRefName,baseRefName,state,isDraft,headRefOid,reviewDecision,author'], { token: auth.token })) as PrInfo;
+  }
+
+  async prList(cwd: string, auth: RepoAuth): Promise<PrListItem[]> {
+    const repo = await this.prRepo(cwd, auth);
+    return JSON.parse(await gh(['pr', 'list', '--repo', repo, '--state', 'open', '--limit', '200', '--json', 'number,url,title,author,isDraft,baseRefName,headRefName,reviews'], { token: auth.token })) as PrListItem[];
   }
 
   async prCreate(o: { cwd: string; head: string; base: string; title: string; body: string; draft: boolean }, auth: RepoAuth): Promise<{ url: string; number: number }> {

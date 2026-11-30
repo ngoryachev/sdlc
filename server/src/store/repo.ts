@@ -9,6 +9,10 @@ const pick = (sql: string, p: Params): Params => { const out: Params = {}; for (
 const j = (v: unknown) => JSON.stringify(v ?? null);
 const pj = <T>(s: unknown, fallback: T): T => { if (typeof s !== 'string') return fallback; try { return JSON.parse(s) as T; } catch { return fallback; } };
 
+/** One firing of an automation rule: the rule fired for this event and started this task. Never deleted. */
+export interface LedgerEntry { automation: string; eventKey: string; taskId: string; createdAt: string }
+const rowToLedger = (r: Row): LedgerEntry => ({ automation: r.automation as string, eventKey: r.event_key as string, taskId: r.task_id as string, createdAt: r.created_at as string });
+
 export class Store {
   constructor(public readonly db: DatabaseSync) {}
 
@@ -86,6 +90,25 @@ export class Store {
     return (this.db.prepare(sql).all(...(args as string[])) as Row[]).map(rowToHil);
   }
   openHilForTask(taskId: string): HilRequest[] { return this.listHil({ status: 'open', taskId }); }
+
+  // ---- automation ledger: keyed by (rule name, event key), the only thing that stops a rule from firing twice
+  hasLedger(automation: string, eventKey: string): boolean {
+    return !!this.db.prepare('SELECT 1 FROM automation_ledger WHERE automation=? AND event_key=?').get(automation, eventKey);
+  }
+  insertLedger(e: LedgerEntry) {
+    this.db.prepare('INSERT INTO automation_ledger VALUES (?,?,?,?)').run(e.automation, e.eventKey, e.taskId, e.createdAt);
+  }
+  /** Newest first. */
+  listLedger(automation: string): LedgerEntry[] {
+    return (this.db.prepare('SELECT * FROM automation_ledger WHERE automation=? ORDER BY created_at DESC, rowid DESC').all(automation) as Row[]).map(rowToLedger);
+  }
+  ledgerByTask(taskId: string): LedgerEntry | null {
+    const r = this.db.prepare('SELECT * FROM automation_ledger WHERE task_id=? LIMIT 1').get(taskId) as Row | undefined;
+    return r ? rowToLedger(r) : null;
+  }
+  countLedger(automation: string): number {
+    return (this.db.prepare('SELECT COUNT(*) c FROM automation_ledger WHERE automation=?').get(automation) as { c: number }).c;
+  }
 
   // ---- notifications
   setNotificationRef(hilId: string, channel: string, ref: string) {

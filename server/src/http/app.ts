@@ -11,6 +11,7 @@ import { sseHandler } from './sse.js';
 import { tasksRoutes } from './routes/tasks.js';
 import { hilRoutes } from './routes/hil.js';
 import { configRoutes } from './routes/config.js';
+import { automationsRoutes } from './routes/automations.js';
 import { reposRoutes } from './routes/repos.js';
 import { translateRoutes } from './routes/translate.js';
 
@@ -71,6 +72,7 @@ export function createHttpApp(app: App) {
   hono.route('/api', tasksRoutes(app));
   hono.route('/api', hilRoutes(app));
   hono.route('/api', configRoutes(app));
+  hono.route('/api', automationsRoutes(app));
   hono.route('/api', reposRoutes(app));
   hono.route('/api', translateRoutes(app));
 

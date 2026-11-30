@@ -203,9 +203,10 @@ describe('openDb schema_version bookkeeping, further cases', () => {
     } finally { db.close(); }
   });
 
-  it('a task written before the last migration keeps approving a clean review', () => {
+  it('a task written before the approve_on_clean migration keeps approving a clean review', () => {
     const file = dbFile('sdlc-db-backfill-');
-    handBuiltDb(file, MIGRATIONS.length - 1, [MIGRATIONS.length - 1]);
+    const at = MIGRATIONS.findIndex((m) => m.includes('approve_on_clean'));   // found by content: later migrations are appended after it
+    handBuiltDb(file, at, [at]);
     expect(columns(file, 'tasks')).not.toContain('approve_on_clean');
     const now = new Date().toISOString();
     read(file, (db) => db.prepare('INSERT INTO tasks (id,title,initial_prompt,repo_path,base_branch,branch,worktree_path,pipeline_name,status,created_at,updated_at) VALUES (?,?,?,?,?,?,?,?,?,?,?)')
@@ -216,6 +217,41 @@ describe('openDb schema_version bookkeeping, further cases', () => {
       // the new column is backfilled with DEFAULT 1, so an existing task is not silently switched off
       expect(new Store(db).getTask('t_old')!.approveOnClean).toBe(true);
     } finally { db.close(); }
+  });
+
+  it('adds the automation ledger to a database written before it existed, keeping what was there', () => {
+    const file = dbFile('sdlc-db-ledger-');
+    const at = MIGRATIONS.findIndex((m) => m.includes('CREATE TABLE automation_ledger'));
+    expect(at).toBeGreaterThan(0);
+    handBuiltDb(file, at, [at]);
+    const tables = () => read(file, (db) => (db.prepare("SELECT name FROM sqlite_master WHERE type='table'").all() as { name: string }[]).map((r) => r.name));
+    expect(tables()).not.toContain('automation_ledger');
+    const now = new Date().toISOString();
+    read(file, (db) => db.prepare('INSERT INTO tasks (id,title,initial_prompt,repo_path,base_branch,branch,worktree_path,pipeline_name,status,created_at,updated_at) VALUES (?,?,?,?,?,?,?,?,?,?,?)')
+      .run('t_old', 'x', 'p', '/r', 'main', 'sdlc/t_old', '/w', 'review-pr', 'pr_open', now, now));
+
+    const db = openDb(file);
+    try {
+      const store = new Store(db);
+      expect(store.getTask('t_old')!.status).toBe('pr_open');
+      expect(columns(file, 'automation_ledger')).toEqual(['automation', 'event_key', 'task_id', 'created_at']);
+      expect(store.listLedger('team')).toEqual([]);
+      expect(store.ledgerByTask('t_old')).toBeNull();
+
+      store.insertLedger({ automation: 'team', eventKey: 'acme/a#1', taskId: 't_old', createdAt: '2026-01-01T00:00:00.000Z' });
+      store.insertLedger({ automation: 'team', eventKey: 'acme/a#2', taskId: 't_2', createdAt: '2026-01-02T00:00:00.000Z' });
+      store.insertLedger({ automation: 'other', eventKey: 'acme/a#1', taskId: 't_3', createdAt: '2026-01-03T00:00:00.000Z' });   // the same event under another rule is its own row
+      expect(store.hasLedger('team', 'acme/a#1')).toBe(true);
+      expect(store.hasLedger('team', 'acme/a#3')).toBe(false);
+      expect(store.countLedger('team')).toBe(2);
+      expect(store.listLedger('team').map((e) => e.eventKey)).toEqual(['acme/a#2', 'acme/a#1']);   // newest first
+      expect(store.ledgerByTask('t_old')).toEqual({ automation: 'team', eventKey: 'acme/a#1', taskId: 't_old', createdAt: '2026-01-01T00:00:00.000Z' });
+
+      // one row per rule and event, whatever task it would point at
+      expect(() => store.insertLedger({ automation: 'team', eventKey: 'acme/a#1', taskId: 't_9', createdAt: now })).toThrow(/UNIQUE|constraint/i);
+      expect(store.countLedger('team')).toBe(2);
+    } finally { db.close(); }
+    expect(versions(file)).toEqual([CURRENT_SCHEMA_VERSION]);
   });
 
   it('repairs while another connection has the DB open', () => {
