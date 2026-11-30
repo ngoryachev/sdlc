@@ -110,18 +110,20 @@ export async function runAutomations(app: App): Promise<AutomationsResult> {
           if (!repo) throw new Error('repository is not in the config');
           if (!fs.existsSync(repo.path)) throw new Error(`repository path ${repo.path} does not exist`);
           const events = (await source.events(rule, repo, app)).filter((ev) => !app.store.hasLedger(rule.name, ev.key));
-          // one pull request that cannot be turned into a task must not block the ones behind it, and a repository
-          // where every attempt fails must not be hammered: it gets as many failed attempts per tick as `per_tick`
-          let failed = 0;
           for (const ev of events) {
-            if (started >= limit || failed >= limit) break;
+            if (started >= limit) break;
             try {
               const taskId = await ACTION.run(rule, ev, app);
               if (!taskId) continue;
               app.store.insertLedger({ automation: rule.name, eventKey: ev.key, taskId, createdAt: nowIso() });
               started++;
               created.push({ automation: rule.name, eventKey: ev.key, taskId });
-            } catch (e) { failed++; fail(ev.key, e); }
+            } catch (e) {
+              // reported and offered again on the next tick. Failures are not counted and do not end the loop: the
+              // oldest pull requests come first on every tick, so one that can never be turned into a task (its head
+              // branch is in a fork) would otherwise keep every pull request behind it from ever getting its task
+              fail(ev.key, e);
+            }
           }
         } catch (e) { fail(name, e); }
       }

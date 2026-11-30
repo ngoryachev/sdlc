@@ -297,18 +297,30 @@ describe('automations: failures stay where they happen', () => {
     expect(keys(ok)).toEqual([`acme/a#${first}`]);
   });
 
-  it('gives a repository where every attempt fails no more than per_tick attempts in one tick', async () => {
-    const { sites: [a, b], app, tick, keys } = setup('sdlc-auto-failcap-', ['acme/a', 'acme/b'], () => [rule('team', ['acme/a', 'acme/b'], { per_tick: 2 })]);
-    pr(a!, 'a-one'); pr(a!, 'a-two'); pr(a!, 'a-three');
+  it('a repository where every pull request fails holds up neither its own later pull requests nor the rule\'s other repository', async () => {
+    const { sites: [a, b], app, tick, keys } = setup('sdlc-auto-failall-', ['acme/a', 'acme/b'], () => [rule('team', ['acme/a', 'acme/b'], { per_tick: 2 })]);
+    const a1 = pr(a!, 'a-one'); const a2 = pr(a!, 'a-two'); const a3 = pr(a!, 'a-three');
     const b1 = pr(b!, 'b-one');
     const create = app.engine.createTask.bind(app.engine);
-    let attempts = 0;
-    app.engine.createTask = async (input) => { if (input.repoPath === a!.repo) { attempts++; throw new Error('setup_command failed'); } return create(input); };
+    const attempted: number[] = [];
+    let healthy = [a3];   // the only pull request of acme/a that can be turned into a task
+    app.engine.createTask = async (input) => {
+      if (input.repoPath === a!.repo) { attempted.push(input.prNumber!); if (!healthy.includes(input.prNumber!)) throw new Error('setup_command failed'); }
+      return create(input);
+    };
 
+    // more failures than per_tick, all older than the pull request that works: it is still reached, in the same tick
     const r = await tick();
-    expect(attempts).toBe(2);
-    expect(r.errors).toHaveLength(2);
-    expect(keys(r)).toEqual([`acme/b#${b1}`]);   // the rule's other repository still gets its turn
+    expect(attempted).toEqual([a1, a2, a3]);
+    expect(r.errors).toEqual([`[automation team] acme/a#${a1}: setup_command failed`, `[automation team] acme/a#${a2}: setup_command failed`]);
+    expect(keys(r)).toEqual([`acme/a#${a3}`, `acme/b#${b1}`]);   // failures do not use up per_tick either
+
+    // the failed ones are tried again on every tick, and start once they can
+    expect((await tick()).errors).toHaveLength(2);
+    healthy = [a1, a2, a3];
+    const ok = await tick();
+    expect(ok.errors).toEqual([]);
+    expect(keys(ok)).toEqual([`acme/a#${a1}`, `acme/a#${a2}`]);
   });
 });
 
