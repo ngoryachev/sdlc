@@ -49,8 +49,6 @@ export const AutomationSchema = z.object({
   do: z.object({
     pipeline: z.string().trim().min(1),
     review_mode: z.enum(['conceptual', 'line']).default('line'),
-    // false: the task always stops at the human checkpoint; true: a clean review approves the pull request on GitHub unattended
-    approve_on_clean: z.boolean().default(false),
   }),
   limit: z.object({
     per_tick: z.number().int().min(1).default(2),   // tasks one rule starts per tick, summed over its repos

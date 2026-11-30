@@ -178,7 +178,7 @@ function RepoFiles({ repo, onChanged }: { repo: string; onChanged: () => void })
   );
 }
 
-const NEW_RULE: Automation = { name: '', enabled: true, on: 'pr_open', repos: [], where: { authors: [], draft: false, base: [] }, do: { pipeline: 'review-pr', review_mode: 'line', approve_on_clean: false }, limit: { per_tick: 2 } };
+const NEW_RULE: Automation = { name: '', enabled: true, on: 'pr_open', repos: [], where: { authors: [], draft: false, base: [] }, do: { pipeline: 'review-pr', review_mode: 'line' }, limit: { per_tick: 2 } };
 
 /**
  * Rules "event → condition → action", evaluated by the server on every background tick: open pull requests by the
@@ -213,7 +213,7 @@ function AutomationsCard({ repos, pipelines }: { repos: string[]; pipelines: Pip
   return (
     <div className="card">
       <h4 style={{ marginTop: 0 }}>Automations</h4>
-      <div className="small muted" style={{ marginBottom: 6 }}>On every GitHub polling tick, each enabled rule looks at the open pull requests of its repositories and starts a task for those opened by the listed authors, once per pull request (closing the task or reopening the pull request does not start another). Pull requests the repository's account has already reviewed are skipped. With a review pipeline such as review-pr the task stops at the human checkpoint even when the review is clean: nothing is posted to GitHub until you answer it, unless the rule is told to approve clean pull requests without asking. Any other pipeline does to the pull request's branch whatever that pipeline does, with its own checkpoints or none. Nothing runs while the polling interval is "off".</div>
+      <div className="small muted" style={{ marginBottom: 6 }}>On every GitHub polling tick, each enabled rule looks at the open pull requests of its repositories and starts a task for those opened by the listed authors, once per pull request (closing the task or reopening the pull request does not start another). Pull requests the repository's account has already reviewed are skipped. Automation-created tasks follow the ordinary reviewer behaviour, including approve-on-clean; findings are posted only through the human checkpoint. Any other pipeline than a review one does to the pull request's branch whatever that pipeline does, with its own checkpoints or none. Nothing runs while the polling interval is "off".</div>
       <table><thead><tr><th>on</th><th>rule</th><th>repositories</th><th>authors</th><th>pipeline</th><th>started</th><th></th></tr></thead><tbody>
         {(rules ?? []).map((r) => (
           <Fragment key={r.name}>
@@ -222,7 +222,7 @@ function AutomationsCard({ repos, pipelines }: { repos: string[]; pipelines: Pip
               <td><b>{r.name}</b><div className="small muted">{r.on}{r.where.draft ? ' · drafts too' : ''}{r.where.base.length ? ` · base ${r.where.base.join(', ')}` : ''} · {r.limit.per_tick} per tick</div></td>
               <td className="small">{r.repos.map((x) => <div key={x}>{x}{!repos.includes(x) && <span className="chip failed" style={{ marginLeft: 6 }}>not configured</span>}</div>)}</td>
               <td className="small">{r.where.authors.join(', ')}</td>
-              <td className="small">{r.do.pipeline} <span className="muted">· review {r.do.review_mode}{r.do.approve_on_clean ? ' · approves when clean' : ''}</span></td>
+              <td className="small">{r.do.pipeline} <span className="muted">· review {r.do.review_mode}</span></td>
               <td><button style={{ width: 'auto' }} title="tasks this rule has started" onClick={() => setOpen(open === r.name ? null : r.name)}>{open === r.name ? '▾' : '▸'} tasks ({r.ledgerCount})</button></td>
               <td><div className="row" style={{ gap: 6 }}><button style={{ width: 'auto' }} disabled={busy} onClick={() => setEditing({ rule: strip(r), isNew: false })}>edit</button><button style={{ width: 'auto' }} className="danger" disabled={busy} onClick={() => remove(r)}>delete</button></div></td>
             </tr>
@@ -308,7 +308,6 @@ function AutomationForm({ initial, isNew, repos, pipelines, busy, onSave, onCanc
           {rule.do.pipeline !== 'review-pr' && <div className="small muted">not review-pr: check what this pipeline does to somebody else's pull request branch (a pipeline that implements changes it) and where it stops for you</div>}
           <label className="small muted" style={label}>Review mode</label>
           <select value={rule.do.review_mode} onChange={(e) => setRule({ ...rule, do: { ...rule.do, review_mode: e.target.value as 'conceptual' | 'line' } })}><option value="line">line</option><option value="conceptual">conceptual</option></select>
-          <label className="small" style={label} title="off: the task always stops at the checkpoint and nothing is posted until you answer it"><input type="checkbox" style={{ width: 'auto' }} checked={rule.do.approve_on_clean} onChange={(e) => setRule({ ...rule, do: { ...rule.do, approve_on_clean: e.target.checked } })} /> approve the pull request on GitHub when the review is clean, without asking</label>
           <label className="small muted" style={label}>Tasks started per tick, at most</label>
           <input type="number" min={1} value={rule.limit.per_tick} onChange={(e) => setRule({ ...rule, limit: { per_tick: Math.max(1, Math.floor(Number(e.target.value)) || 1) } })} />
         </div>

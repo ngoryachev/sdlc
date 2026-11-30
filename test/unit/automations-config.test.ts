@@ -19,10 +19,12 @@ describe('automations in the config schema', () => {
     expect(rule).toEqual({
       name: 'team', enabled: true, on: 'pr_open', repos: ['acme/a'],
       where: { authors: ['alice'], draft: false, base: [] },
-      do: { pipeline: 'review-pr', review_mode: 'line', approve_on_clean: false },   // off unless the rule asks for it
+      do: { pipeline: 'review-pr', review_mode: 'line' },
       limit: { per_tick: 2 },
     });
-    expect(AutomationSchema.parse({ ...minimal, do: { pipeline: 'review-pr', approve_on_clean: true } }).do.approve_on_clean).toBe(true);
+    // the task a rule starts is an ordinary one: a rule has no say in approve-on-clean, and a key written by hand is not kept
+    expect(rule.do).not.toHaveProperty('approve_on_clean');
+    expect(AutomationSchema.parse({ ...minimal, do: { pipeline: 'review-pr', approve_on_clean: false } }).do).not.toHaveProperty('approve_on_clean');
   });
 
   it('trims the name', () => {
@@ -37,7 +39,6 @@ describe('automations in the config schema', () => {
     ['an unknown event', { on: 'review_requested' }],
     ['a bad review mode', { do: { pipeline: 'review-pr', review_mode: 'thorough' } }],
     ['no pipeline', { do: {} }],
-    ['an approve_on_clean that is not a boolean', { do: { pipeline: 'review-pr', approve_on_clean: 'yes' } }],
     ['per_tick of zero', { limit: { per_tick: 0 } }],
     ['a fractional per_tick', { limit: { per_tick: 1.5 } }],
     ['a per_tick that is not a number', { limit: { per_tick: 'many' } }],
@@ -106,7 +107,7 @@ describe('automations in config.yaml', () => {
     saveConfig(cfg, p);
     expect(read(p)).not.toHaveProperty('automations');
 
-    cfg.automations.push(AutomationSchema.parse({ ...minimal, where: { authors: ['alice', 'bob'], base: ['main'] }, do: { pipeline: 'review-pr', approve_on_clean: true }, limit: { per_tick: 5 } }));
+    cfg.automations.push(AutomationSchema.parse({ ...minimal, where: { authors: ['alice', 'bob'], base: ['main'] }, limit: { per_tick: 5 } }));
     saveConfig(cfg, p);
     expect(read(p).automations).toHaveLength(1);
     expect(loadConfig(p).automations).toEqual(cfg.automations);

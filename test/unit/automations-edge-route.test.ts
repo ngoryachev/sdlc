@@ -12,7 +12,7 @@ import { createHttpApp } from '../../server/src/http/app.js';
 /** The automation routes through the real HTTP app (auth, error mapping, mounting), on a real config.yaml. */
 
 const RULE = { name: 'team', on: 'pr_open', repos: ['acme/a'], where: { authors: ['alice'] }, do: { pipeline: 'review-pr' } };
-const FULL = { name: 'team', enabled: true, on: 'pr_open', repos: ['acme/a'], where: { authors: ['alice'], draft: false, base: [] }, do: { pipeline: 'review-pr', review_mode: 'line', approve_on_clean: false }, limit: { per_tick: 2 } };
+const FULL = { name: 'team', enabled: true, on: 'pr_open', repos: ['acme/a'], where: { authors: ['alice'], draft: false, base: [] }, do: { pipeline: 'review-pr', review_mode: 'line' }, limit: { per_tick: 2 } };
 const { name: _name, ...FIELDS } = FULL;
 
 function setup(prefix: string, file: Record<string, unknown> = {}) {
@@ -99,7 +99,7 @@ describe('automation routes in the real HTTP app', () => {
     }
     expect(text()).toBe(before);
 
-    const edited = { ...FIELDS, enabled: false, where: { authors: ['bob', 'carol'], draft: true, base: ['main'] }, do: { pipeline: 'review-pr', review_mode: 'conceptual', approve_on_clean: true }, limit: { per_tick: 5 } };
+    const edited = { ...FIELDS, enabled: false, where: { authors: ['bob', 'carol'], draft: true, base: ['main'] }, do: { pipeline: 'review-pr', review_mode: 'conceptual' }, limit: { per_tick: 5 } };
     const res = await call('PUT', '/automations/team', edited);
     expect(res.status).toBe(200);
     expect(res.json).toEqual({ name: 'team', ...edited, ledgerCount: 0 });
