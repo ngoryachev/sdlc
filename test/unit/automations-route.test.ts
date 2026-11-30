@@ -137,6 +137,23 @@ describe('automation routes', () => {
     expect(loadConfig(configPath).automations.map((a) => a.name)).toEqual(['by-hand', 'team']);
   });
 
+  it('lets a rule with a dangling reference be switched off, but not back on', async () => {
+    const { app, call, configPath } = setup('sdlc-auto-route-off-dangling-');
+    // as after a hand edit, or after its repository was removed from the config
+    app.config.automations.push({ ...FULL, name: 'by-hand', repos: ['acme/ghost'], do: { ...FULL.do, pipeline: 'no-such-pipeline' } } as typeof app.config.automations[number]);
+    const { name: _n, ...fields } = app.config.automations[0]!;
+
+    const off = await call('PUT', '/automations/by-hand', { ...fields, enabled: false });
+    expect([off.status, off.json.enabled]).toEqual([200, false]);
+    expect(loadConfig(configPath).automations[0]).toMatchObject({ name: 'by-hand', enabled: false, repos: ['acme/ghost'] });
+
+    const on = await call('PUT', '/automations/by-hand', { ...fields, enabled: true });
+    expect([on.status, on.json.error]).toEqual([400, 'unknown repository "acme/ghost" (not in the configured repos); unknown pipeline "no-such-pipeline"']);
+    expect(app.config.automations[0]!.enabled).toBe(false);
+    // creating a rule is checked whether it is on or not
+    expect((await call('POST', '/automations', { ...RULE, enabled: false, repos: ['acme/ghost'] })).status).toBe(400);
+  });
+
   it('turns a rule off and on with a PUT of the rule', async () => {
     const { app, repo, gh, call, configPath } = setup('sdlc-auto-route-toggle-');
     someonesPr(repo, gh);

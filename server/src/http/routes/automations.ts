@@ -48,7 +48,9 @@ export function automationsRoutes(app: App) {
     const parsed = AutomationUpdate.safeParse(await body(c));
     if (!parsed.success) throw new HttpError(400, issues(parsed.error));
     const rule: Automation = { ...parsed.data, name: stored.name };
-    write(app.config.automations.map((a) => (a.name === stored.name ? rule : a)), rule);
+    // a rule that is being switched off is not checked for dangling references: one whose repository or pipeline is gone
+    // (a hand-edited file) must be stoppable from the UI; switching it back on goes through the check again
+    write(app.config.automations.map((a) => (a.name === stored.name ? rule : a)), rule.enabled ? rule : undefined);
     return c.json(row(mustRule(stored.name)));
   });
 
