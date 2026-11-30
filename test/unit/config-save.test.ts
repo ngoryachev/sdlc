@@ -89,8 +89,10 @@ describe('saveConfig', () => {
     vi.stubEnv('SDLC_TELEGRAM_TOKEN', ''); vi.stubEnv('SDLC_TOKEN', '');
     const configPath = setup({ max_loops: 4 });
     fs.chmodSync(configPath, 0o600);   // it holds the access token
-    const inode = fs.statSync(configPath).ino;
     const cfg = loadConfig(configPath);
+    // taken after the load: loading migrates the file and already replaces it once, which frees the first inode number
+    // for the next temp file to reuse; the file that is in place now cannot share its number with the one replacing it
+    const inode = fs.statSync(configPath).ino;
     cfg.max_loops = 7;
     saveConfig(cfg, configPath);
     expect(read(configPath).max_loops).toBe(7);
