@@ -84,6 +84,46 @@ describe('saveConfig', () => {
     expect(loadConfig(configPath)).toEqual(before);
   });
 
+  /** The write is a temp file renamed over the config: a crash mid-write leaves the old file, and nothing is left behind. */
+  it('replaces the file in one step, leaves no temp file and keeps the file mode', () => {
+    vi.stubEnv('SDLC_TELEGRAM_TOKEN', ''); vi.stubEnv('SDLC_TOKEN', '');
+    const configPath = setup({ max_loops: 4 });
+    fs.chmodSync(configPath, 0o600);   // it holds the access token
+    const cfg = loadConfig(configPath);
+    // taken after the load: loading migrates the file and already replaces it once, which frees the first inode number
+    // for the next temp file to reuse; the file that is in place now cannot share its number with the one replacing it
+    const inode = fs.statSync(configPath).ino;
+    cfg.max_loops = 7;
+    saveConfig(cfg, configPath);
+    expect(read(configPath).max_loops).toBe(7);
+    expect(fs.readdirSync(path.dirname(configPath)).filter((f) => f !== 'data')).toEqual(['config.yaml']);
+    expect(fs.statSync(configPath).mode & 0o777).toBe(0o600);
+    expect(fs.statSync(configPath).ino).not.toBe(inode);   // a new file took its place; the old one was never truncated
+  });
+
+  it('leaves the old file intact, and no temp file, when the new one cannot be put in place', () => {
+    vi.stubEnv('SDLC_TELEGRAM_TOKEN', ''); vi.stubEnv('SDLC_TOKEN', '');
+    const configPath = setup({ max_loops: 4 });
+    const cfg = loadConfig(configPath);   // stamps the config version into the file
+    const before = fs.readFileSync(configPath, 'utf8');
+    cfg.max_loops = 7;
+    const rename = vi.spyOn(fs, 'renameSync').mockImplementation(() => { throw new Error('EIO: i/o error, rename'); });
+    try { expect(() => saveConfig(cfg, configPath)).toThrow('EIO'); } finally { rename.mockRestore(); }
+    expect(fs.readFileSync(configPath, 'utf8')).toBe(before);
+    expect(fs.readdirSync(path.dirname(configPath)).filter((f) => f !== 'data')).toEqual(['config.yaml']);
+  });
+
+  it('writes a config that does not exist yet', () => {
+    vi.stubEnv('SDLC_TELEGRAM_TOKEN', ''); vi.stubEnv('SDLC_TOKEN', '');
+    const configPath = setup({});
+    const cfg = loadConfig(configPath);
+    const fresh = path.join(path.dirname(configPath), 'nested', 'config.yaml');
+    cfg.max_loops = 2;
+    saveConfig(cfg, fresh);
+    expect(read(fresh).max_loops).toBe(2);
+    expect(fs.readdirSync(path.dirname(fresh))).toEqual(['config.yaml']);
+  });
+
   it('does not put defaults back when the UI saves the settings', async () => {
     vi.stubEnv('SDLC_TELEGRAM_TOKEN', ''); vi.stubEnv('SDLC_TOKEN', '');
     const dir = tmpDir('sdlc-config-put-');

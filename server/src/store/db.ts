@@ -43,6 +43,10 @@ export const MIGRATIONS: string[] = [
    ALTER TABLE tasks ADD COLUMN review_decision_sha TEXT;`,
   `ALTER TABLE tasks ADD COLUMN jira_key TEXT;`,
   `ALTER TABLE tasks ADD COLUMN approve_on_clean INTEGER NOT NULL DEFAULT 1;`,
+  `CREATE TABLE automation_ledger (
+    automation TEXT NOT NULL, event_key TEXT NOT NULL, task_id TEXT NOT NULL, created_at TEXT NOT NULL,
+    PRIMARY KEY (automation, event_key));
+   CREATE INDEX automation_ledger_task ON automation_ledger(task_id);`,
 ];
 
 export const CURRENT_SCHEMA_VERSION = MIGRATIONS.length;

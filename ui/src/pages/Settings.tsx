@@ -1,7 +1,8 @@
 import { Fragment, useEffect, useState } from 'react';
+import { Link } from 'wouter';
 import type { ModelOverrides, TranslateLang } from '@sdlc/shared';
 import { TRANSLATE_LANGS, TRANSLATE_LANG_NAMES } from '@sdlc/shared';
-import { api, type Config, type GhAccount, type ModelChoice, type PipelineInfo, type RepoFileMeta } from '../lib/api.js';
+import { api, type Automation, type AutomationRow, type Config, type GhAccount, type LedgerEntry, type ModelChoice, type PipelineInfo, type RepoFileMeta } from '../lib/api.js';
 import { useStore } from '../lib/store.js';
 import { EFFORTS, ModelPicker } from '../components/ModelPicker.js';
 
@@ -78,6 +79,7 @@ export function SettingsPage() {
         <div className="row" style={{ marginTop: 10 }}><button className="primary" disabled={busy} onClick={save}>Save</button><button disabled={busy} onClick={() => void load()}>Reset</button></div>
       </div>
       <RepoAccountsCard repos={cfg.repos} onChanged={() => void load()} />
+      <AutomationsCard repos={cfg.repos.map((r) => r.name)} pipelines={pipelines} />
     </>
   );
 }
@@ -171,6 +173,149 @@ function RepoFiles({ repo, onChanged }: { repo: string; onChanged: () => void })
           choose a file…
           <input key={pick} type="file" style={{ display: 'none' }} disabled={busy || !env.trim()} onChange={(e) => { const x = e.target.files?.[0]; if (x) void upload(env.trim(), x); }} />
         </label>
+      </div>
+    </div>
+  );
+}
+
+const NEW_RULE: Automation = { name: '', enabled: true, on: 'pr_open', repos: [], where: { authors: [], draft: false, base: [] }, do: { pipeline: 'review-pr', review_mode: 'line' }, limit: { per_tick: 2 } };
+
+/**
+ * Rules "event → condition → action", evaluated by the server on every background tick: open pull requests by the
+ * listed authors get a task with the chosen pipeline, once per rule and pull request.
+ */
+function AutomationsCard({ repos, pipelines }: { repos: string[]; pipelines: PipelineInfo[] }) {
+  const toast = useStore((s) => s.toast);
+  const [rules, setRules] = useState<AutomationRow[] | null>(null);
+  /** The rule in the form: `isNew` decides between create and edit (the name is fixed once the rule exists). */
+  const [editing, setEditing] = useState<{ rule: Automation; isNew: boolean } | null>(null);
+  const [open, setOpen] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
+  const load = () => api.automations().then((r) => setRules(r.automations)).catch((e) => toast((e as Error).message, 'error'));
+  useEffect(() => { void load(); }, []);
+  const run = async (fn: () => Promise<unknown>, done: string) => {
+    setBusy(true);
+    try { await fn(); toast(done); await load(); return true; }
+    catch (e) { toast((e as Error).message, 'error'); return false; }
+    finally { setBusy(false); }
+  };
+  const fields = ({ name: _name, ...rest }: Automation) => rest;
+  const strip = ({ ledgerCount: _n, ...rule }: AutomationRow): Automation => rule;
+  const toggle = (r: AutomationRow) => void run(() => api.updateAutomation(r.name, { ...fields(strip(r)), enabled: !r.enabled }), `${r.name}: ${r.enabled ? 'off' : 'on'}`);
+  const remove = (r: AutomationRow) => {
+    if (!confirm(`Delete the automation "${r.name}"? The tasks it started stay, and so does its record of pull requests it already fired for.`)) return;
+    void run(() => api.deleteAutomation(r.name), `${r.name} deleted`).then((ok) => { if (ok && editing?.rule.name === r.name) setEditing(null); });
+  };
+  const save = async (rule: Automation, isNew: boolean) => {
+    const ok = await run(() => (isNew ? api.createAutomation(rule) : api.updateAutomation(rule.name, fields(rule))), `${rule.name} saved`);
+    if (ok) setEditing(null);
+  };
+  return (
+    <div className="card">
+      <h4 style={{ marginTop: 0 }}>Automations</h4>
+      <div className="small muted" style={{ marginBottom: 6 }}>On every GitHub polling tick, each enabled rule looks at the open pull requests of its repositories and starts a task for those opened by the listed authors, once per pull request (closing the task or reopening the pull request does not start another). Pull requests the repository's account has already reviewed are skipped. Automation-created tasks follow the ordinary reviewer behaviour, including approve-on-clean; findings are posted only through the human checkpoint. Any other pipeline than a review one does to the pull request's branch whatever that pipeline does, with its own checkpoints or none. Nothing runs while the polling interval is "off".</div>
+      <table><thead><tr><th>on</th><th>rule</th><th>repositories</th><th>authors</th><th>pipeline</th><th>started</th><th></th></tr></thead><tbody>
+        {(rules ?? []).map((r) => (
+          <Fragment key={r.name}>
+            <tr>
+              <td><input type="checkbox" style={{ width: 'auto' }} title={r.enabled ? 'enabled' : 'disabled'} disabled={busy} checked={r.enabled} onChange={() => toggle(r)} /></td>
+              <td><b>{r.name}</b><div className="small muted">{r.on}{r.where.draft ? ' · drafts too' : ''}{r.where.base.length ? ` · base ${r.where.base.join(', ')}` : ''} · {r.limit.per_tick} per tick</div></td>
+              <td className="small">{r.repos.map((x) => <div key={x}>{x}{!repos.includes(x) && <span className="chip failed" style={{ marginLeft: 6 }}>not configured</span>}</div>)}</td>
+              <td className="small">{r.where.authors.join(', ')}</td>
+              <td className="small">{r.do.pipeline} <span className="muted">· review {r.do.review_mode}</span></td>
+              <td><button style={{ width: 'auto' }} title="tasks this rule has started" onClick={() => setOpen(open === r.name ? null : r.name)}>{open === r.name ? '▾' : '▸'} tasks ({r.ledgerCount})</button></td>
+              <td><div className="row" style={{ gap: 6 }}><button style={{ width: 'auto' }} disabled={busy} onClick={() => setEditing({ rule: strip(r), isNew: false })}>edit</button><button style={{ width: 'auto' }} className="danger" disabled={busy} onClick={() => remove(r)}>delete</button></div></td>
+            </tr>
+            {open === r.name && <tr><td></td><td colSpan={6}><AutomationLedger key={r.ledgerCount} name={r.name} /></td></tr>}
+          </Fragment>
+        ))}
+        {rules !== null && rules.length === 0 && <tr><td colSpan={7} className="muted">no rules</td></tr>}
+        {rules === null && <tr><td colSpan={7} className="muted">loading…</td></tr>}
+      </tbody></table>
+      {editing
+        ? <AutomationForm key={editing.isNew ? '(new)' : editing.rule.name} initial={editing.rule} isNew={editing.isNew} repos={repos} pipelines={pipelines} busy={busy} onSave={(rule) => void save(rule, editing.isNew)} onCancel={() => setEditing(null)} />
+        : <div className="row" style={{ marginTop: 10 }}><button style={{ width: 'auto' }} onClick={() => setEditing({ rule: NEW_RULE, isNew: true })}>Add a rule</button></div>}
+    </div>
+  );
+}
+
+/** The tasks a rule has started, newest first, from its ledger. */
+function AutomationLedger({ name }: { name: string }) {
+  const toast = useStore((s) => s.toast);
+  const [entries, setEntries] = useState<LedgerEntry[] | null>(null);
+  useEffect(() => { void api.automationLedger(name).then((r) => setEntries(r.entries)).catch((e) => toast((e as Error).message, 'error')); }, [name]);
+  if (entries === null) return <div className="small muted">loading…</div>;
+  if (!entries.length) return <div className="small muted">this rule has not started a task yet</div>;
+  return (
+    <table><tbody>
+      {entries.map((e) => (
+        <tr key={e.eventKey}>
+          <td className="mono small">{e.eventKey}</td>
+          <td className="small">{e.task ? <><Link href={`/tasks/${e.taskId}`}>{e.task.title}</Link> <span className={`chip ${e.task.status}`}>{e.task.status}</span></> : <span className="muted">{e.taskId} (task no longer exists)</span>}</td>
+          <td className="small muted">{new Date(e.createdAt).toLocaleString()}</td>
+        </tr>
+      ))}
+    </tbody></table>
+  );
+}
+
+/** A list of short strings edited as chips: Enter or a comma adds what is typed, × removes, and leaving the field keeps what was typed. */
+function Chips({ value, onChange, placeholder }: { value: string[]; onChange: (v: string[]) => void; placeholder?: string }) {
+  const [text, setText] = useState('');
+  const add = () => {
+    const fresh = text.split(',').map((x) => x.trim()).filter((x) => x && !value.includes(x));
+    if (fresh.length) onChange([...value, ...fresh]);
+    setText('');
+  };
+  return (
+    <div className="row" style={{ gap: 6 }}>
+      {value.map((v) => <span key={v} className="chip">{v} <span role="button" title="remove" style={{ cursor: 'pointer' }} onClick={() => onChange(value.filter((x) => x !== v))}>×</span></span>)}
+      <input style={{ width: 200 }} value={text} placeholder={placeholder} onChange={(e) => setText(e.target.value)} onBlur={add}
+        onKeyDown={(e) => { if (e.key === 'Enter' || e.key === ',') { e.preventDefault(); add(); } else if (e.key === 'Backspace' && !text && value.length) onChange(value.slice(0, -1)); }} />
+    </div>
+  );
+}
+
+function AutomationForm({ initial, isNew, repos, pipelines, busy, onSave, onCancel }: { initial: Automation; isNew: boolean; repos: string[]; pipelines: PipelineInfo[]; busy: boolean; onSave: (rule: Automation) => void; onCancel: () => void }) {
+  const [rule, setRule] = useState<Automation>(initial);
+  // a repository the rule names but the config no longer has stays visible, so it can be unticked
+  const repoChoices = [...repos, ...rule.repos.filter((x) => !repos.includes(x))];
+  const problem = !rule.name.trim() ? 'give the rule a name' : !rule.repos.length ? 'pick at least one repository' : !rule.where.authors.length ? 'add at least one author' : null;
+  const label = { marginTop: 6, display: 'block' } as const;
+  return (
+    <div style={{ marginTop: 12, paddingTop: 10, borderTop: '1px solid var(--line)' }}>
+      <b>{isNew ? 'New rule' : `Edit ${initial.name}`}</b>
+      <div className="grid2" style={{ marginTop: 6 }}>
+        <div>
+          <label className="small muted">Name{isNew ? ' (cannot be changed later)' : ' (cannot be changed)'}</label>
+          <input value={rule.name} readOnly={!isNew} disabled={!isNew} placeholder="review-team-prs" onChange={(e) => setRule({ ...rule, name: e.target.value })} />
+          <label className="small muted" style={label}>Event</label>
+          <select value={rule.on} onChange={(e) => setRule({ ...rule, on: e.target.value as Automation['on'] })}><option value="pr_open">pr_open: an open pull request</option></select>
+          <label className="small muted" style={label}>Repositories</label>
+          {repoChoices.map((x) => (
+            <label key={x} className="small" style={{ display: 'block' }}><input type="checkbox" style={{ width: 'auto' }} checked={rule.repos.includes(x)} onChange={(e) => setRule({ ...rule, repos: e.target.checked ? [...rule.repos, x] : rule.repos.filter((y) => y !== x) })} /> {x}{!repos.includes(x) && <span className="muted"> (not configured)</span>}</label>
+          ))}
+          {repoChoices.length === 0 && <div className="small muted">no repositories registered</div>}
+        </div>
+        <div>
+          <label className="small muted">Authors (GitHub logins; Enter or a comma adds one)</label>
+          <Chips value={rule.where.authors} placeholder="login" onChange={(authors) => setRule({ ...rule, where: { ...rule.where, authors } })} />
+          <label className="small muted" style={label}>Base branches (empty: any)</label>
+          <Chips value={rule.where.base} placeholder="main" onChange={(base) => setRule({ ...rule, where: { ...rule.where, base } })} />
+          <label className="small" style={label}><input type="checkbox" style={{ width: 'auto' }} checked={rule.where.draft} onChange={(e) => setRule({ ...rule, where: { ...rule.where, draft: e.target.checked } })} /> draft pull requests too</label>
+          <label className="small muted" style={label}>Pipeline</label>
+          <select value={rule.do.pipeline} onChange={(e) => setRule({ ...rule, do: { ...rule.do, pipeline: e.target.value } })}>{pipelines.map((p) => <option key={p.name} value={p.name}>{p.name}</option>)}{!pipelines.some((p) => p.name === rule.do.pipeline) && <option value={rule.do.pipeline}>{rule.do.pipeline}</option>}</select>
+          {rule.do.pipeline !== 'review-pr' && <div className="small muted">not review-pr: check what this pipeline does to somebody else's pull request branch (a pipeline that implements changes it) and where it stops for you</div>}
+          <label className="small muted" style={label}>Review mode</label>
+          <select value={rule.do.review_mode} onChange={(e) => setRule({ ...rule, do: { ...rule.do, review_mode: e.target.value as 'conceptual' | 'line' } })}><option value="line">line</option><option value="conceptual">conceptual</option></select>
+          <label className="small muted" style={label}>Tasks started per tick, at most</label>
+          <input type="number" min={1} value={rule.limit.per_tick} onChange={(e) => setRule({ ...rule, limit: { per_tick: Math.max(1, Math.floor(Number(e.target.value)) || 1) } })} />
+        </div>
+      </div>
+      <div className="row" style={{ marginTop: 10 }}>
+        <button className="primary" style={{ width: 'auto' }} disabled={busy || !!problem} title={problem ?? ''} onClick={() => onSave({ ...rule, name: rule.name.trim() })}>{isNew ? 'Create' : 'Save'}</button>
+        <button style={{ width: 'auto' }} disabled={busy} onClick={onCancel}>Cancel</button>
+        {problem && <span className="small muted">{problem}</span>}
       </div>
     </div>
   );
