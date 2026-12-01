@@ -84,6 +84,9 @@ export function SettingsPage() {
   );
 }
 
+// one height for the select and the input of a repository row: Chrome sizes a select without the body line-height, an input with it (32 vs 34 px)
+const CONTROL_HEIGHT = 34;
+
 function RepoAccountsCard({ repos, onChanged }: { repos: Config['repos']; onChanged: () => void }) {
   const toast = useStore((s) => s.toast);
   const [accounts, setAccounts] = useState<GhAccount[]>([]);
@@ -106,14 +109,14 @@ function RepoAccountsCard({ repos, onChanged }: { repos: Config['repos']; onChan
       <table><thead><tr><th></th><th>repository</th><th>path</th><th>GitHub account</th><th>Jira base URL</th></tr></thead><tbody>
         {repos.map((r) => (
           <Fragment key={r.path}>
-            <tr><td><button style={{ width: 'auto' }} title="files given to phases as environment variables" onClick={() => setOpen(open === r.name ? null : r.name)}>{open === r.name ? '▾' : '▸'} files{r.files.length ? ` (${r.files.length})` : ''}</button></td>
-              <td><b>{r.name}</b></td><td className="mono small muted">{r.path}</td>
-              <td><select style={{ width: 'auto' }} value={r.ghUser ?? ''} onChange={(e) => void set(r.name, e.target.value)}>
+            <tr><td><button style={{ width: 'auto', whiteSpace: 'nowrap' }} title="files given to phases as environment variables" onClick={() => setOpen(open === r.name ? null : r.name)}>{open === r.name ? '▾' : '▸'} files{r.files.length ? ` (${r.files.length})` : ''}</button></td>
+              <td><b>{r.name}</b></td><td className="mono small muted" style={{ wordBreak: 'break-all' }}>{r.path}</td>
+              <td style={{ minWidth: '10em' }}><select style={{ height: CONTROL_HEIGHT }} value={r.ghUser ?? ''} onChange={(e) => void set(r.name, e.target.value)}>
                 <option value="">auto</option>
                 {accounts.map((a) => <option key={a.login} value={a.login}>{a.login}{a.active ? ' (gh default)' : ''}</option>)}
                 {r.ghUser && !accounts.some((a) => a.login === r.ghUser) && <option value={r.ghUser}>{r.ghUser} (not logged in)</option>}
               </select></td>
-              <td><input key={r.jiraUrl ?? ''} style={{ width: 'auto' }} defaultValue={r.jiraUrl ?? ''} placeholder="https://company.atlassian.net" onBlur={(e) => void setJira(e.currentTarget, r.name, r.jiraUrl)} onKeyDown={(e) => { if (e.key === 'Enter') e.currentTarget.blur(); }} /></td></tr>
+              <td style={{ width: '25%', minWidth: '16em' }}><input key={r.jiraUrl ?? ''} style={{ height: CONTROL_HEIGHT }} defaultValue={r.jiraUrl ?? ''} placeholder="https://company.atlassian.net" onBlur={(e) => void setJira(e.currentTarget, r.name, r.jiraUrl)} onKeyDown={(e) => { if (e.key === 'Enter') e.currentTarget.blur(); }} /></td></tr>
             {open === r.name && <tr><td></td><td colSpan={4}><RepoFiles repo={r.name} onChanged={onChanged} /></td></tr>}
           </Fragment>
         ))}
