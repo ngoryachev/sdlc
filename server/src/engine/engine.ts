@@ -156,7 +156,7 @@ export class Engine {
       baseRemote, baseBranch, branch: wt.branch, worktreePath: wt.worktreePath, pipelineName: spec.name,
       reviewMode: input.reviewMode ?? repoConfig.review_mode ?? 'conceptual', postReview: input.postReview ?? repoConfig.post_review ?? false,
       approveOnClean: input.approveOnClean ?? true,
-      status: 'created', totalCostUsd: 0, prUrl: pr?.url ?? null, prNumber: pr?.number ?? null, prFeedbackCursor: null, prHeadSha: pr?.headRefOid ?? null,
+      status: 'created', totalCostUsd: 0, prUrl: pr?.url ?? null, prNumber: pr?.number ?? null, prAuthor: pr?.author?.login ?? null, prFeedbackCursor: null, prHeadSha: pr?.headRefOid ?? null,
       reviewDecision: null, reviewDecisionSha: null,
       modelOverrides: input.modelOverrides ?? null, jiraKey, createdAt: now, updatedAt: now,
     };
@@ -256,8 +256,10 @@ export class Engine {
       const title = o.title?.trim() || task.title;
       // the issue key is a property of the published title, not of the task's own
       const created = await this.d.github.prCreate({ cwd: task.repoPath, head: task.branch, base: task.baseBranch, title: withJiraKey(title, task.jiraKey), body: this.prBody(task), draft: !!o.draft }, auth);
+      // best effort: the author is shown next to the PR link; sync fills it in later when this lookup fails
+      const author = (await this.d.github.prView(task.repoPath, created.number, auth).catch(() => null))?.author?.login ?? null;
       const fresh = this.mustTask(taskId);
-      fresh.prUrl = created.url; fresh.prNumber = created.number; fresh.title = title; fresh.updatedAt = nowIso(); store.updateTask(fresh);
+      fresh.prUrl = created.url; fresh.prNumber = created.number; fresh.prAuthor = author; fresh.title = title; fresh.updatedAt = nowIso(); store.updateTask(fresh);
       events.emit('git.pr_created', { taskId, url: created.url, number: created.number }, { taskId });
       this.setTaskStatus(fresh, 'pr_open');
       return this.mustTask(taskId);
@@ -339,6 +341,18 @@ export class Engine {
     const auth = await this.d.accounts.forRepo(t.repoPath);
     if (t.prNumber) {
       const pr = await this.d.github.prView(t.repoPath, t.prNumber, auth);
+      // the PR author is shown next to the PR link; this also backfills tasks created before it was stored.
+      // Written on a fresh read (abort does not take the task lock) and mirrored on `t`, so later writes of `t` keep it.
+      const author = pr.author?.login;
+      if (author && author !== t.prAuthor) {
+        const fresh = store.getTask(taskId);
+        if (fresh) {
+          fresh.prAuthor = author; store.updateTask(fresh);
+          // reaches an open dashboard live; not a sync change, so `syncTasks().changes` stays as it was
+          this.d.events.emit('task.updated', { task: fresh, change: `PR author @${author}` }, { taskId });
+        }
+        t.prAuthor = author;
+      }
       // a pull request that is over decides the task, whatever the task was doing: before the stale-checkpoint
       // check and before following the base, because none of that matters once the PR is merged or closed
       if (pr.state === 'MERGED' || pr.state === 'CLOSED') {
@@ -783,6 +797,8 @@ export class Engine {
       // refresh task (git phase may have set pr fields) and account cost
       const fresh = store.getTask(taskId)!;
       fresh.prUrl = task.prUrl; fresh.prNumber = task.prNumber;
+      // a login sync wrote while the phase ran survives the phase's stale in-memory null
+      fresh.prAuthor = task.prAuthor ?? fresh.prAuthor;
       if (pr.costUsd) { fresh.totalCostUsd += pr.costUsd; events.emit('task.cost', { taskId, totalCostUsd: fresh.totalCostUsd }, { taskId }); }
       fresh.updatedAt = nowIso(); store.updateTask(fresh);
 

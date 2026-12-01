@@ -33,7 +33,7 @@ const blankTask = (id: string): Task => ({
   baseRemote: 'origin', baseBranch: 'main', branch: `sdlc/${id}`, worktreePath: '/w', pipelineName: 'auto',
   reviewMode: 'conceptual', postReview: false, status: 'created', totalCostUsd: 0, prUrl: null,
   prNumber: null, prFeedbackCursor: null, prHeadSha: null, reviewDecision: null, reviewDecisionSha: null,
-  modelOverrides: null, jiraKey: null, approveOnClean: true, createdAt: '', updatedAt: '',
+  modelOverrides: null, jiraKey: null, approveOnClean: true, prAuthor: null, createdAt: '', updatedAt: '',
 });
 
 describe('openDb schema_version bookkeeping', () => {
@@ -108,7 +108,7 @@ describe('openDb schema_version bookkeeping', () => {
     const db = openDb(file);
     try {
       // `insertTask` is positional, so each new column has to come last, in the order the migrations added them
-      expect(columns(file, 'tasks').slice(-2)).toEqual(['jira_key', 'approve_on_clean']);
+      expect(columns(file, 'tasks').slice(-3)).toEqual(['jira_key', 'approve_on_clean', 'pr_author']);
       const store = new Store(db);
       const now = new Date().toISOString();
       store.insertTask({ ...blankTask('t_j'), jiraKey: 'ABC-1', createdAt: now, updatedAt: now });
@@ -186,7 +186,7 @@ describe('openDb schema_version bookkeeping, further cases', () => {
         id: 't_1', title: 'x', initialPrompt: 'p', refinedPrompt: null, repoPath: '/r', repoSlug: null,
         baseRemote: 'origin', baseBranch: 'main', branch: 'sdlc/t_1', worktreePath: '/w', pipelineName: 'auto',
         reviewMode: 'conceptual', postReview: false, status: 'created', totalCostUsd: 0, prUrl: null,
-        prNumber: null, prFeedbackCursor: null, prHeadSha: null, reviewDecision: null, reviewDecisionSha: null, modelOverrides: null, jiraKey: null, approveOnClean: true,
+        prNumber: null, prFeedbackCursor: null, prHeadSha: null, reviewDecision: null, reviewDecisionSha: null, modelOverrides: null, jiraKey: null, approveOnClean: true, prAuthor: null,
         createdAt: now, updatedAt: now,
       });
       // Columns added by the later migrations must be writable, not just present.
@@ -196,9 +196,10 @@ describe('openDb schema_version bookkeeping, further cases', () => {
       t.reviewDecision = 'APPROVED'; t.reviewDecisionSha = 'cafe';
       t.jiraKey = 'ABC-1';
       t.approveOnClean = false;
+      t.prAuthor = 'alice';
       store.updateTask(t);
       expect(store.getTask('t_1')!.prHeadSha).toBe('deadbeef');
-      expect(store.getTask('t_1')).toMatchObject({ reviewDecision: 'APPROVED', reviewDecisionSha: 'cafe', jiraKey: 'ABC-1', approveOnClean: false });
+      expect(store.getTask('t_1')).toMatchObject({ reviewDecision: 'APPROVED', reviewDecisionSha: 'cafe', jiraKey: 'ABC-1', approveOnClean: false, prAuthor: 'alice' });
       expect(store.getTask('t_1')!.modelOverrides).toEqual({ implement: { model: 'opus' } });
     } finally { db.close(); }
   });
@@ -217,6 +218,28 @@ describe('openDb schema_version bookkeeping, further cases', () => {
       // the new column is backfilled with DEFAULT 1, so an existing task is not silently switched off
       expect(new Store(db).getTask('t_old')!.approveOnClean).toBe(true);
     } finally { db.close(); }
+  });
+
+  it('a task written before the pr_author migration loads with no author, and the column is added last', () => {
+    const file = dbFile('sdlc-db-pr-author-');
+    const at = MIGRATIONS.findIndex((m) => m.includes('pr_author'));   // found by content: later migrations are appended after it
+    expect(at).toBeGreaterThan(0);
+    handBuiltDb(file, at, [at]);
+    expect(columns(file, 'tasks')).not.toContain('pr_author');
+    const now = new Date().toISOString();
+    read(file, (db) => db.prepare('INSERT INTO tasks (id,title,initial_prompt,repo_path,base_branch,branch,worktree_path,pipeline_name,status,pr_url,pr_number,created_at,updated_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)')
+      .run('t_old', 'x', 'p', '/r', 'main', 'feature', '/w', 'review-pr', 'pr_open', 'https://github.com/o/r/pull/7', 7, now, now));
+
+    const db = openDb(file);
+    try {
+      expect(columns(file, 'tasks').at(-1)).toBe('pr_author');
+      const store = new Store(db);
+      expect(store.getTask('t_old')).toMatchObject({ prNumber: 7, prAuthor: null });
+      // a new row goes through the positional insert with the column last
+      store.insertTask({ ...blankTask('t_new'), prAuthor: 'bob', createdAt: now, updatedAt: now });
+      expect(store.getTask('t_new')!.prAuthor).toBe('bob');
+    } finally { db.close(); }
+    expect(versions(file)).toEqual([CURRENT_SCHEMA_VERSION]);
   });
 
   it('adds the automation ledger to a database written before it existed, keeping what was there', () => {

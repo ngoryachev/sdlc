@@ -3,7 +3,8 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { Hono } from 'hono';
 import { FakeRunner } from '../fakes/fake-runner.js';
-import { makeRepo, testApp, tmpDir } from '../helpers.js';
+import { FakeGitHub } from '../fakes/fake-github.js';
+import { makeRemoteRepo, makeRepo, sh, testApp, tmpDir } from '../helpers.js';
 import { hilRoutes } from '../../server/src/http/routes/hil.js';
 import { HttpError, NO_ANSWER } from '../../server/src/engine/engine.js';
 
@@ -93,5 +94,60 @@ describe('POST /hil/:id/respond: a refine checkpoint with an unanswered question
     expect(res.status).toBe(200);
     await app.engine.advance(task.id);
     expect(app.store.getTask(task.id)!.refinedPrompt).toContain(NO_ANSWER);
+  });
+});
+
+/** The HIL screen shows whose pull request it is next to the PR link: the task summary carries the PR and its author. */
+describe('GET /hil: the PR and its author on the task summary', () => {
+  type Ref = { prUrl: string | null; prNumber: number | null; prAuthor: string | null };
+  const FINDING = { verdict: 'request_changes', summary: 'one thing', findings: [{ severity: 'should_fix', title: 'Wrong second line', description: 'two should be 2', file: 'feature.txt', line: 2 }] };
+
+  const reviewTask = async (prefix: string) => {
+    const dir = tmpDir(prefix);
+    const { repo, bare } = makeRemoteRepo(dir);
+    const gh = new FakeGitHub(bare);
+    sh(repo, ['checkout', '-q', '-b', 'feature']);
+    fs.writeFileSync(path.join(repo, 'feature.txt'), 'one\ntwo\nthree\n');
+    sh(repo, ['add', '-A']); sh(repo, ['commit', '-q', '-m', 'feature: work']);
+    sh(repo, ['push', '-q', 'origin', 'feature']);
+    sh(repo, ['checkout', '-q', 'main']); sh(repo, ['branch', '-q', '-D', 'feature']);
+    const n = gh.openPr('feature', 'main', 'Add the feature', 'Adds feature.txt.', 'alice');
+    const app = testApp(dir, new FakeRunner(() => ({ act: () => ({ structured: FINDING }) })), {}, gh);
+    const task = await app.engine.createTask({ repoPath: repo, pipeline: 'review-pr', prNumber: n });
+    await app.engine.advance(task.id);
+    const hil = app.store.openHilForTask(task.id)[0]!;
+    return { app, task, hil, n, hono: new Hono().route('/api', hilRoutes(app)) };
+  };
+
+  it('carries prUrl, prNumber and prAuthor on the list and on one request', async () => {
+    const { task, hil, n, hono } = await reviewTask('sdlc-hil-route-pr-author-');
+    const want = { id: task.id, prUrl: `https://github.test/test/repo/pull/${n}`, prNumber: n, prAuthor: 'alice' };
+    const list = await hono.request('/api/hil?status=open');
+    expect(list.status).toBe(200);
+    expect(((await list.json()) as { requests: { id: string; task: Ref }[] }).requests.find((r) => r.id === hil.id)!.task).toMatchObject(want);
+    const one = await hono.request(`/api/hil/${hil.id}`);
+    expect(one.status).toBe(200);
+    expect(((await one.json()) as { task: Ref }).task).toMatchObject(want);
+  });
+
+  it('serves a PR task whose author is not known yet (stored before the column existed)', async () => {
+    const { app, task, hil, n, hono } = await reviewTask('sdlc-hil-route-pr-author-null-');
+    const t = app.store.getTask(task.id)!; t.prAuthor = null; app.store.updateTask(t);
+    const one = await hono.request(`/api/hil/${hil.id}`);
+    expect(one.status).toBe(200);
+    expect(((await one.json()) as { task: Ref }).task).toMatchObject({ prNumber: n, prAuthor: null });
+  });
+
+  it('returns nulls for a task without a pull request', async () => {
+    const dir = tmpDir('sdlc-hil-route-no-pr-');
+    const repo = makeRepo(dir, { 'a.txt': 'x\n' });
+    const app = testApp(dir, new FakeRunner(() => ({ act: () => ({ structured: { questions: [{ question: 'Which file?', header: 'File' }], suggestedPrompt: 'p', assumptions: [] } }) })));
+    const task = await app.engine.createTask({ prompt: 'x', repoPath: repo, pipeline: 'standard', baseRemote: null });
+    await app.engine.advance(task.id);
+    const hil = app.store.openHilForTask(task.id)[0]!;
+    const hono = new Hono().route('/api', hilRoutes(app));
+    const one = await hono.request(`/api/hil/${hil.id}`);
+    expect(one.status).toBe(200);
+    expect(((await one.json()) as { task: Ref }).task).toMatchObject({ prUrl: null, prNumber: null, prAuthor: null });
   });
 });

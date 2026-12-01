@@ -41,6 +41,8 @@ export interface Task {
   totalCostUsd: number;
   prUrl: string | null;
   prNumber: number | null;
+  /** GitHub login of the pull request's author; null until known (filled in on creation or by PR sync). */
+  prAuthor: string | null;
   prFeedbackCursor: string | null;
   /** Head commit of the PR the last review pass looked at (reviewer tasks re-review when it changes). */
   prHeadSha: string | null;

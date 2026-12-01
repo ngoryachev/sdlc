@@ -11,9 +11,9 @@ async function req<T>(method: string, path: string, body?: unknown): Promise<T> 
 const text = async (path: string) => { const r = await fetch(`/api${path}`); if (!r.ok) throw new ApiError(r.status, r.statusText, null); return r.text(); };
 
 export type TaskRow = Task & { openHil: number; currentPhase: string | null };
-export type HilRow = HilRequest & { task: { id: string; title: string; status: string; jiraUrl: string | null; branchUrl: string | null } };
+export type HilRow = HilRequest & { task: { id: string; title: string; status: string; jiraUrl: string | null; branchUrl: string | null; prUrl: string | null; prNumber: number | null; prAuthor: string | null } };
 export interface BaseChainItem { branch: string; taskId?: string; title?: string; status?: string }
-export interface TaskChild { id: string; title: string; status: string; branch: string; prUrl: string | null; prNumber: number | null }
+export interface TaskChild { id: string; title: string; status: string; branch: string; prUrl: string | null; prNumber: number | null; prAuthor: string | null }
 export interface TaskDetail { task: Task; run: PipelineRun | null; segment: { from: string; to: string } | null; role: TaskRole | null; phaseRuns: PhaseRun[]; openHil: HilRequest[]; worktreeExists: boolean; baseChain: BaseChainItem[]; children: TaskChild[]; jiraUrl: string | null; branchUrl: string | null; /** Name of the automation rule that started this task, if one did. */ automation: string | null }
 export interface GhAccount { login: string; active: boolean }
 export interface RepoSettings { name: string; path: string; ghUser: string | null; jiraUrl: string | null }

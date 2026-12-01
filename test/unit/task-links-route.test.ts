@@ -55,6 +55,6 @@ describe('the task URLs on the HTTP responses', () => {
     const store = Object.assign(Object.create(Object.getPrototypeOf(app.store) as object), app.store, { getTask: () => null }) as typeof app.store;
     const gone = new Hono().route('/api', hilRoutes({ ...app, store }));
     expect((await (await gone.request(`/api/hil/${hil.id}`)).json() as { task: unknown }).task)
-      .toEqual({ id: hil.taskId, title: hil.taskId, status: 'unknown', jiraUrl: null, branchUrl: null });
+      .toEqual({ id: hil.taskId, title: hil.taskId, status: 'unknown', jiraUrl: null, branchUrl: null, prUrl: null, prNumber: null, prAuthor: null });
   });
 });

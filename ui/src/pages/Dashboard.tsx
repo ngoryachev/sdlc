@@ -4,6 +4,7 @@ import type { ModelOverrides } from '@sdlc/shared';
 import { api, type Config, type ModelChoice, type PipelineInfo, type TaskRow } from '../lib/api.js';
 import { useStore } from '../lib/store.js';
 import { Money, ago } from '../components/Common.js';
+import { PrLink } from '../components/PrLink.js';
 import { ModelPicker } from '../components/ModelPicker.js';
 import { RepoPicker, resolveRepoPath, type RepoChoice } from '../components/RepoPicker.js';
 
@@ -39,7 +40,7 @@ export function Dashboard() {
         <table><thead><tr><th>Task</th><th>Status</th><th className="hide-sm">Phase</th><th>Cost</th><th className="hide-sm">Age</th></tr></thead>
           <tbody>{visible.map((t) => (
             <tr key={t.id}>
-              <td><Link href={`/tasks/${t.id}`}>{t.title}</Link><div className="small muted">{t.pipelineName} · <span className="mono">{t.branch}</span>{(() => { const p = parentOf(t, tasks); return p ? <> · on <Link href={`/tasks/${p.id}`}>{p.title}</Link></> : null; })()}{t.prUrl ? <> · <a href={t.prUrl} target="_blank" rel="noreferrer">PR #{t.prNumber}</a></> : null}</div></td>
+              <td><Link href={`/tasks/${t.id}`}>{t.title}</Link><div className="small muted">{t.pipelineName} · <span className="mono">{t.branch}</span>{(() => { const p = parentOf(t, tasks); return p ? <> · on <Link href={`/tasks/${p.id}`}>{p.title}</Link></> : null; })()}{t.prUrl ? <> · <PrLink url={t.prUrl} number={t.prNumber} author={t.prAuthor} /></> : null}</div></td>
               <td><StatusChip t={t} />{t.openHil ? <Link href={`/hil?task=${t.id}`} className="badge">{t.openHil}</Link> : null}</td>
               <td className="hide-sm mono small">{t.currentPhase ?? ''}</td>
               <td><Money v={t.totalCostUsd} /></td>
