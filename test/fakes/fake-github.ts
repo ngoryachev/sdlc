@@ -22,6 +22,8 @@ export class FakeGitHub implements GitHub {
   submittedReviews = new Map<number, { author: { login: string } | null; state: string }[]>();
   /** Repositories (the `cwd` of the call) whose `prList` fails, as when gh cannot reach GitHub for one of them. */
   failPrList = new Set<string>();
+  /** PR numbers whose `prView` fails (GitHub flaking right after the PR was opened). */
+  failPrView = new Set<number>();
   /** The `cwd` of every `prList` call. */
   prListCalls: string[] = [];
   private next = 1;
@@ -39,7 +41,7 @@ export class FakeGitHub implements GitHub {
   private pr(n: number) { const p = this.prs.get(n); if (!p) throw new Error(`no PR #${n}`); return p; }
 
   /** Head commit is read from the bare repository, so a push by a test is what "new commits in the PR" means. */
-  async prView(_cwd: string, n: number): Promise<PrInfo> { const p = this.pr(n); return { ...p, headRefOid: this.has(p.headRefName) ? g(this.bare, ['rev-parse', `refs/heads/${p.headRefName}`]) : undefined, reviewDecision: this.reviewDecisions.get(n) }; }
+  async prView(_cwd: string, n: number): Promise<PrInfo> { if (this.failPrView.has(n)) throw new Error(`gh pr view ${n} failed: HTTP 502: Bad Gateway`); const p = this.pr(n); return { ...p, headRefOid: this.has(p.headRefName) ? g(this.bare, ['rev-parse', `refs/heads/${p.headRefName}`]) : undefined, reviewDecision: this.reviewDecisions.get(n) }; }
   /** Approve, request changes or drop the review decision of a PR, as a human would on GitHub. */
   setReviewDecision(n: number, decision: 'APPROVED' | 'CHANGES_REQUESTED' | 'REVIEW_REQUIRED' | null): void { if (decision === null) this.reviewDecisions.delete(n); else this.reviewDecisions.set(n, decision); }
   /** Open a PR for a branch that is already on the remote (someone else's pull request, unless `author` says otherwise). */

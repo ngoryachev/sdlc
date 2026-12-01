@@ -40,7 +40,7 @@ export function tasksRoutes(app: App) {
   r.post('/tasks/sync', async (c) => c.json(await engine.syncTasks()));
   r.get('/tasks/:id', (c) => {
     const t = mustTask(c.req.param('id'));
-    const children = engine.childTasks(t, true).map((x) => ({ id: x.id, title: x.title, status: x.status, branch: x.branch, prUrl: x.prUrl, prNumber: x.prNumber }));
+    const children = engine.childTasks(t, true).map((x) => ({ id: x.id, title: x.title, status: x.status, branch: x.branch, prUrl: x.prUrl, prNumber: x.prNumber, prAuthor: x.prAuthor ?? null }));
     const run = store.latestRunForTask(t.id);
     // the slice of the pipeline this task runs, and what that makes it on its pull request
     let segment: { from: string; to: string } | null = null; let role: string | null = null;
