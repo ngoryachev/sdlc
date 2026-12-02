@@ -1,8 +1,9 @@
-import { Fragment, useEffect, useState } from 'react';
+import { Fragment, useEffect, useId, useRef, useState, type KeyboardEvent } from 'react';
 import { Link } from 'wouter';
 import type { ModelOverrides, TranslateLang } from '@sdlc/shared';
 import { TRANSLATE_LANGS, TRANSLATE_LANG_NAMES } from '@sdlc/shared';
 import { api, type Automation, type AutomationRow, type Config, type GhAccount, type LedgerEntry, type ModelChoice, type PipelineInfo, type RepoFileMeta } from '../lib/api.js';
+import { suggestLogins } from '../lib/logins.js';
 import { useStore } from '../lib/store.js';
 import { EFFORTS, ModelPicker } from '../components/ModelPicker.js';
 
@@ -262,21 +263,100 @@ function AutomationLedger({ name }: { name: string }) {
   );
 }
 
-/** A list of short strings edited as chips: Enter or a comma adds what is typed, × removes, and leaving the field keeps what was typed. */
-function Chips({ value, onChange, placeholder }: { value: string[]; onChange: (v: string[]) => void; placeholder?: string }) {
+/** Suggestions for a `Chips` field: `find` gives those matching the typed text, `hint` is a line shown under them. */
+interface Suggestions { find: (typed: string) => string[]; hint: string | null; onFocus: () => void }
+/** Options drawn at once; the rest is reached by typing more or with the arrows. */
+const MAX_OPTIONS = 100;
+
+/**
+ * A list of short strings edited as chips: Enter or a comma adds what is typed, × removes, and leaving the field keeps
+ * what was typed. With `suggest`, a dropdown offers values while typing (or on ArrowDown); it never restricts the input:
+ * Enter adds a suggestion only when the arrows have highlighted one.
+ */
+function Chips({ value, onChange, placeholder, suggest }: { value: string[]; onChange: (v: string[]) => void; placeholder?: string; suggest?: Suggestions }) {
   const [text, setText] = useState('');
+  const [open, setOpen] = useState(false);
+  /** The highlighted suggestion itself, not its position: a list that arrives late must not change what Enter adds. */
+  const [active, setActive] = useState<string | null>(null);
+  const listId = useId();
+  const listRef = useRef<HTMLDivElement>(null);
+  useEffect(() => { if (active !== null) listRef.current?.querySelector('.active')?.scrollIntoView({ block: 'nearest' }); }, [active]);
+  const options = suggest && open ? suggest.find(text) : [];
+  const activeIndex = active === null ? -1 : options.findIndex((o) => o.toLowerCase() === active.toLowerCase());
+  const shown = options.slice(0, Math.max(MAX_OPTIONS, activeIndex + 1));
+  const expanded = !!suggest && open && (options.length > 0 || !!suggest.hint);
+  const close = () => { setOpen(false); setActive(null); };
   const add = () => {
     const fresh = text.split(',').map((x) => x.trim()).filter((x) => x && !value.includes(x));
     if (fresh.length) onChange([...value, ...fresh]);
     setText('');
+    close();
   };
+  const pick = (login: string) => { onChange([...value, login]); setText(''); close(); };
+  /** The keys the dropdown takes for itself; everything else is handled as in a field without suggestions. */
+  const dropdownKey = (e: KeyboardEvent): boolean => {
+    if (e.key === 'ArrowDown' && !open) setOpen(true);
+    else if (!open) return false;
+    else if (e.key === 'ArrowDown') setActive(options[Math.min(activeIndex + 1, options.length - 1)] ?? null);
+    else if (e.key === 'ArrowUp') setActive(options[activeIndex - 1] ?? null);
+    else if (e.key === 'Escape') close();
+    else if (e.key === 'Enter' && active !== null) pick(active);
+    else return false;
+    e.preventDefault();
+    return true;
+  };
+  const input = (
+    <input style={{ width: 200 }} value={text} placeholder={placeholder} onChange={(e) => { setText(e.target.value); if (suggest) { setOpen(!!e.target.value.trim()); setActive(null); } }} onBlur={add}
+      {...(suggest && { onFocus: suggest.onFocus, autoComplete: 'off', role: 'combobox', 'aria-autocomplete': 'list' as const, 'aria-expanded': expanded, 'aria-controls': expanded ? listId : undefined, 'aria-activedescendant': activeIndex >= 0 ? `${listId}-${activeIndex}` : undefined })}
+      onKeyDown={(e) => { if (suggest && dropdownKey(e)) return; if (e.key === 'Enter' || e.key === ',') { e.preventDefault(); add(); } else if (e.key === 'Backspace' && !text && value.length) onChange(value.slice(0, -1)); }} />
+  );
   return (
     <div className="row" style={{ gap: 6 }}>
       {value.map((v) => <span key={v} className="chip">{v} <span role="button" title="remove" style={{ cursor: 'pointer' }} onClick={() => onChange(value.filter((x) => x !== v))}>×</span></span>)}
-      <input style={{ width: 200 }} value={text} placeholder={placeholder} onChange={(e) => setText(e.target.value)} onBlur={add}
-        onKeyDown={(e) => { if (e.key === 'Enter' || e.key === ',') { e.preventDefault(); add(); } else if (e.key === 'Backspace' && !text && value.length) onChange(value.slice(0, -1)); }} />
+      {!suggest ? input : (
+        <div className="suggest">
+          {input}
+          {expanded && (
+            // the mouse must not take the focus from the input: its onBlur would add the typed fragment as a chip
+            <div className="dropdown" onMouseDown={(e) => e.preventDefault()}>
+              <div id={listId} role="listbox" ref={listRef}>
+                {shown.map((o, i) => <div key={o} id={`${listId}-${i}`} role="option" aria-selected={i === activeIndex} className={`opt${i === activeIndex ? ' active' : ''}`} onClick={() => pick(o)}>{o}</div>)}
+              </div>
+              {shown.length < options.length && <div className="hint small muted">{options.length - shown.length} more, keep typing</div>}
+              {suggest.hint && <div className="hint small muted">{suggest.hint}</div>}
+            </div>
+          )}
+        </div>
+      )}
     </div>
   );
+}
+
+/**
+ * Suggestions for the Authors field, from the ticked repositories that are still configured. Each repository is asked
+ * once, when it is ticked; one that failed is asked again when the field gains focus, never while typing.
+ */
+function useAuthorSuggestions(ticked: string[], configured: string[], chosen: string[]): { suggest: Suggestions; incomplete: string[] } {
+  const [loaded, setLoaded] = useState<Record<string, { authors: string[]; failed: boolean }>>({});
+  const inFlight = useRef(new Set<string>());
+  const names = ticked.filter((x) => configured.includes(x));
+  const load = async (name: string) => {
+    if (inFlight.current.has(name)) return;
+    inFlight.current.add(name);
+    const { authors, errors } = await api.repoAuthors(name).catch((e) => ({ authors: [] as string[], errors: [String(e)] }));
+    inFlight.current.delete(name);
+    // an incomplete answer adds to what an earlier attempt returned, it does not replace it
+    setLoaded((m) => ({ ...m, [name]: { authors: errors.length ? [...(m[name]?.authors ?? []), ...authors] : authors, failed: errors.length > 0 } }));
+  };
+  useEffect(() => { for (const x of names) if (!loaded[x]) void load(x); }, [names.join('\n')]);
+  return {
+    suggest: {
+      find: (typed) => suggestLogins(names.map((x) => loaded[x]?.authors ?? []), typed, chosen),
+      hint: !names.length ? 'tick a repository to get suggestions' : names.some((x) => !loaded[x]) ? 'loading suggestions…' : null,
+      onFocus: () => { for (const x of names) if (loaded[x]?.failed) void load(x); },
+    },
+    incomplete: names.filter((x) => loaded[x]?.failed),
+  };
 }
 
 function AutomationForm({ initial, isNew, repos, pipelines, busy, onSave, onCancel }: { initial: Automation; isNew: boolean; repos: string[]; pipelines: PipelineInfo[]; busy: boolean; onSave: (rule: Automation) => void; onCancel: () => void }) {
@@ -285,6 +365,7 @@ function AutomationForm({ initial, isNew, repos, pipelines, busy, onSave, onCanc
   const repoChoices = [...repos, ...rule.repos.filter((x) => !repos.includes(x))];
   const problem = !rule.name.trim() ? 'give the rule a name' : !rule.repos.length ? 'pick at least one repository' : !rule.where.authors.length ? 'add at least one author' : null;
   const label = { marginTop: 6, display: 'block' } as const;
+  const { suggest, incomplete } = useAuthorSuggestions(rule.repos, repos, rule.where.authors);
   return (
     <div style={{ marginTop: 12, paddingTop: 10, borderTop: '1px solid var(--line)' }}>
       <b>{isNew ? 'New rule' : `Edit ${initial.name}`}</b>
@@ -302,7 +383,8 @@ function AutomationForm({ initial, isNew, repos, pipelines, busy, onSave, onCanc
         </div>
         <div>
           <label className="small muted">Authors (GitHub logins; Enter or a comma adds one)</label>
-          <Chips value={rule.where.authors} placeholder="login" onChange={(authors) => setRule({ ...rule, where: { ...rule.where, authors } })} />
+          <Chips value={rule.where.authors} placeholder="login" suggest={suggest} onChange={(authors) => setRule({ ...rule, where: { ...rule.where, authors } })} />
+          {incomplete.length > 0 && <div className="small muted">suggestions may be incomplete: {incomplete.join(', ')}</div>}
           <label className="small muted" style={label}>Base branches (empty: any)</label>
           <Chips value={rule.where.base} placeholder="main" onChange={(base) => setRule({ ...rule, where: { ...rule.where, base } })} />
           <label className="small" style={label}><input type="checkbox" style={{ width: 'auto' }} checked={rule.where.draft} onChange={(e) => setRule({ ...rule, where: { ...rule.where, draft: e.target.checked } })} /> draft pull requests too</label>
