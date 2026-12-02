@@ -48,10 +48,10 @@ function routed(sites: Site[]): GitHub {
   }) as GitHub;
 }
 
-const rule = (name: string, repos: string[], o: { authors?: string[]; draft?: boolean; base?: string[]; pipeline?: string; review_mode?: string; per_tick?: number; enabled?: boolean } = {}) => ({
+const rule = (name: string, repos: string[], o: { authors?: string[]; draft?: boolean; base?: string[]; pipeline?: string; review_mode?: string; auto_answer_review?: boolean; per_tick?: number; enabled?: boolean } = {}) => ({
   name, enabled: o.enabled ?? true, on: 'pr_open', repos,
   where: { authors: o.authors ?? ['alice'], draft: o.draft ?? false, base: o.base ?? [] },
-  do: { pipeline: o.pipeline ?? 'review-pr', ...(o.review_mode ? { review_mode: o.review_mode } : {}) },
+  do: { pipeline: o.pipeline ?? 'review-pr', ...(o.review_mode ? { review_mode: o.review_mode } : {}), ...(o.auto_answer_review !== undefined ? { auto_answer_review: o.auto_answer_review } : {}) },
   limit: { per_tick: o.per_tick ?? 10 },
 });
 
@@ -83,13 +83,20 @@ describe('automations: pr_open → start a task', () => {
     expect(first.created).toEqual([{ automation: 'team', eventKey: `acme/a#${n}`, taskId: expect.any(String) }]);
     const task = app.store.getTask(first.created[0]!.taskId)!;
     // the rule's defaults: the line review mode; everything else is what a task created by hand gets
-    expect(task).toMatchObject({ prNumber: n, pipelineName: 'review-pr', reviewMode: 'line', approveOnClean: true, repoPath: a!.repo });
+    expect(task).toMatchObject({ prNumber: n, pipelineName: 'review-pr', reviewMode: 'line', approveOnClean: true, autoAnswerReview: false, repoPath: a!.repo });
     expect(app.store.listLedger('team')).toEqual([{ automation: 'team', eventKey: `acme/a#${n}`, taskId: task.id, createdAt: expect.any(String) }]);
     expect(app.store.ledgerByTask(task.id)?.automation).toBe('team');
 
     const second = await tick();
     expect(second).toEqual({ created: [], errors: [] });
     expect(app.store.listTasks()).toHaveLength(1);
+  });
+
+  it('passes the rule\'s review auto-answer toggle into the task', async () => {
+    const { sites: [a], app, tick } = setup('sdlc-auto-aar-', ['acme/a'], () => [rule('team', ['acme/a'], { auto_answer_review: true })]);
+    pr(a!, 'feature');
+    const r = await tick();
+    expect(app.store.getTask(r.created[0]!.taskId)).toMatchObject({ autoAnswerReview: true, approveOnClean: true });
   });
 
   it('takes the review mode from the rule', async () => {
@@ -387,5 +394,19 @@ describe('a task started by an automation is an ordinary reviewer task', () => {
     expect(app.store.openHilForTask(taskId).map((h) => h.kind)).toEqual(['approve_result']);
     expect(a!.gh.reviews).toEqual([]);
     expect(a!.gh.calls.filter((c) => c.startsWith('review') || c.startsWith('comment'))).toEqual([]);
+  });
+
+  it('review with findings and the rule\'s auto-answer on: the findings are posted without asking', async () => {
+    const { sites: [a], app, tick } = setup('sdlc-auto-findings-aar-', ['acme/a'], () => [rule('team', ['acme/a'], { auto_answer_review: true })], { review: FINDING });
+    const n = pr(a!, 'feature');
+    const { created } = await tick();
+    const taskId = created[0]!.taskId;
+
+    expect(app.store.openHilForTask(taskId)).toEqual([]);
+    const hil = app.store.listHil({ taskId }).find((h) => h.kind === 'approve_result')!;
+    expect([hil.status, hil.answeredVia, hil.response?.reviewEvent, hil.response?.findings]).toEqual(['answered', 'auto', 'comment', { 'review:0': 'post' }]);
+    expect(hil.summary).toContain('auto-answered by automation rule: posting 1 findings, skipping 0 nits; COMMENT');
+    expect(a!.gh.reviews.map((r) => [r.number, r.event])).toEqual([[n, 'COMMENT']]);
+    expect(app.store.getTask(taskId)!.status).toBe('pr_open');
   });
 });

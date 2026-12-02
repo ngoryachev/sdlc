@@ -17,7 +17,7 @@ import { tasksRoutes } from '../../server/src/http/routes/tasks.js';
 const withErrors = (hono: Hono) => hono.onError((err, c) => (err instanceof HttpError ? c.json({ error: err.message, ...err.extra }, err.status as 400) : c.json({ error: err.message }, 500)));
 
 const RULE = { name: 'team', on: 'pr_open', repos: ['acme/a'], where: { authors: ['alice'] }, do: { pipeline: 'review-pr' } };
-const FULL = { name: 'team', enabled: true, on: 'pr_open', repos: ['acme/a'], where: { authors: ['alice'], draft: false, base: [] }, do: { pipeline: 'review-pr', review_mode: 'line' }, limit: { per_tick: 2 } };
+const FULL = { name: 'team', enabled: true, on: 'pr_open', repos: ['acme/a'], where: { authors: ['alice'], draft: false, base: [] }, do: { pipeline: 'review-pr', review_mode: 'line', auto_answer_review: false }, limit: { per_tick: 2 } };
 const { name: _name, ...FIELDS } = FULL;
 
 /** An app on a real config.yaml, so a write that should not have happened would show in the file. */
@@ -52,6 +52,22 @@ describe('automation routes', () => {
     expect(onDisk()).toEqual([FULL]);
     expect(loadConfig(configPath).automations).toEqual([FULL]);
     expect((await call('GET', '/automations')).json).toEqual({ automations: [{ ...FULL, ledgerCount: 0 }] });
+  });
+
+  it('keeps the review auto-answer toggle through POST, PUT, GET and config.yaml', async () => {
+    const { app, call, onDisk, configPath } = setup('sdlc-auto-route-aar-');
+    const on = { ...FULL, do: { ...FULL.do, auto_answer_review: true } };
+    expect((await call('POST', '/automations', { ...RULE, do: { pipeline: 'review-pr', auto_answer_review: true } })).json).toEqual({ ...on, ledgerCount: 0 });
+    expect((await call('GET', '/automations')).json).toEqual({ automations: [{ ...on, ledgerCount: 0 }] });
+    expect(onDisk()).toEqual([on]);
+    expect(loadConfig(configPath).automations).toEqual([on]);
+
+    const { name: _n, ...onFields } = on;
+    const off = await call('PUT', '/automations/team', { ...onFields, do: { ...on.do, auto_answer_review: false } });
+    expect(off.status).toBe(200);
+    expect(off.json).toEqual({ ...FULL, ledgerCount: 0 });
+    expect(app.config.automations).toEqual([FULL]);
+    expect(loadConfig(configPath).automations).toEqual([FULL]);
   });
 
   it('answers 409 for a name that is taken', async () => {
@@ -92,7 +108,7 @@ describe('automation routes', () => {
     await call('POST', '/automations', RULE);
     await call('POST', '/automations', { ...RULE, name: 'other' });
 
-    const edited = { ...FIELDS, where: { authors: ['alice', 'bob'], draft: true, base: ['main'] }, do: { pipeline: 'review-pr', review_mode: 'conceptual' }, limit: { per_tick: 5 } };
+    const edited = { ...FIELDS, where: { authors: ['alice', 'bob'], draft: true, base: ['main'] }, do: { pipeline: 'review-pr', review_mode: 'conceptual', auto_answer_review: true }, limit: { per_tick: 5 } };
     const res = await call('PUT', '/automations/team', edited);
     expect(res.status).toBe(200);
     expect(res.json).toEqual({ ...edited, name: 'team', ledgerCount: 0 });

@@ -19,12 +19,19 @@ describe('automations in the config schema', () => {
     expect(rule).toEqual({
       name: 'team', enabled: true, on: 'pr_open', repos: ['acme/a'],
       where: { authors: ['alice'], draft: false, base: [] },
-      do: { pipeline: 'review-pr', review_mode: 'line' },
+      do: { pipeline: 'review-pr', review_mode: 'line', auto_answer_review: false },
       limit: { per_tick: 2 },
     });
     // the task a rule starts is an ordinary one: a rule has no say in approve-on-clean, and a key written by hand is not kept
     expect(rule.do).not.toHaveProperty('approve_on_clean');
     expect(AutomationSchema.parse({ ...minimal, do: { pipeline: 'review-pr', approve_on_clean: false } }).do).not.toHaveProperty('approve_on_clean');
+  });
+
+  it('keeps the review auto-answer toggle off unless the rule turns it on', () => {
+    expect(AutomationSchema.parse(minimal).do.auto_answer_review).toBe(false);
+    expect(AutomationSchema.parse({ ...minimal, do: { pipeline: 'review-pr', auto_answer_review: true } }).do.auto_answer_review).toBe(true);
+    expect(AutomationSchema.parse({ ...minimal, do: { pipeline: 'review-pr', auto_answer_review: false } }).do.auto_answer_review).toBe(false);
+    expect(withRule({ do: { pipeline: 'review-pr', auto_answer_review: 'yes' } }).success).toBe(false);
   });
 
   it('trims the name', () => {
@@ -110,6 +117,11 @@ describe('automations in config.yaml', () => {
     cfg.automations.push(AutomationSchema.parse({ ...minimal, where: { authors: ['alice', 'bob'], base: ['main'] }, limit: { per_tick: 5 } }));
     saveConfig(cfg, p);
     expect(read(p).automations).toHaveLength(1);
+    expect(loadConfig(p).automations).toEqual(cfg.automations);
+
+    cfg.automations.push(AutomationSchema.parse({ ...minimal, name: 'auto', do: { pipeline: 'review-pr', auto_answer_review: true } }));
+    saveConfig(cfg, p);
+    expect((read(p).automations as { do: { auto_answer_review: boolean } }[]).map((a) => a.do.auto_answer_review)).toEqual([false, true]);
     expect(loadConfig(p).automations).toEqual(cfg.automations);
   });
 });

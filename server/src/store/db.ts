@@ -49,6 +49,7 @@ export const MIGRATIONS: string[] = [
    CREATE INDEX automation_ledger_task ON automation_ledger(task_id);`,
   `ALTER TABLE tasks ADD COLUMN pr_author TEXT;`,
   `ALTER TABLE tasks ADD COLUMN pr_feedback_seen TEXT;`,
+  `ALTER TABLE tasks ADD COLUMN auto_answer_review INTEGER NOT NULL DEFAULT 0;`,
 ];
 
 export const CURRENT_SCHEMA_VERSION = MIGRATIONS.length;

@@ -1,11 +1,12 @@
 import { describe, it, expect } from 'vitest';
 import fs from 'node:fs';
 import path from 'node:path';
-import type { ClarifyQuestion } from '@sdlc/shared';
+import type { ClarifyQuestion, HilPayload, Task } from '@sdlc/shared';
 import { FakeRunner } from '../fakes/fake-runner.js';
 import { makeRepo, testApp, tmpDir } from '../helpers.js';
 import { TelegramNotifier } from '../../server/src/notifiers/telegram.js';
 import { NO_ANSWER } from '../../server/src/engine/engine.js';
+import { newHilRequest } from '../../server/src/phases/hil.js';
 
 /** The HIL card: a refine checkpoint with open questions can be approved from Telegram, but the label has to admit no answers are sent. */
 async function cardFor(prefix: string, questions: ClarifyQuestion[]) {
@@ -93,5 +94,61 @@ describe('TelegramNotifier: approving a refine card with open questions from Tel
       `- **File**: Which file?\n  → ${NO_ANSWER}`,
       `- **Old path**: Keep the old path?\n  → ${NO_ANSWER}`,
     ].join('\n'));
+  });
+});
+
+/** A review checkpoint answered by sdlc itself has no card to edit: only the automation rule's auto-answer announces itself. */
+describe('TelegramNotifier: an auto-answered review checkpoint', () => {
+  const setup = (prefix: string, autoAnswerReview: boolean) => {
+    const dir = tmpDir(prefix);
+    const repo = makeRepo(dir, { 'a.txt': 'x\n' });
+    const app = testApp(dir, new FakeRunner(() => ({ act: () => ({}) })));
+    const now = new Date().toISOString();
+    const task: Task = {
+      id: 't_auto', title: 'Review <PR 7>', initialPrompt: 'p', refinedPrompt: null, repoPath: repo, repoSlug: null,
+      baseRemote: 'origin', baseBranch: 'main', branch: 'feature', worktreePath: repo, pipelineName: 'review-pr',
+      reviewMode: 'line', postReview: false, approveOnClean: true, autoAnswerReview, status: 'running', totalCostUsd: 0, prUrl: null,
+      prNumber: 7, prAuthor: 'alice', prFeedbackCursor: null, prFeedbackSeen: [], prHeadSha: null, reviewDecision: null, reviewDecisionSha: null,
+      modelOverrides: null, jiraKey: null, createdAt: now, updatedAt: now,
+    };
+    const payload = { kind: 'approve_result', diffStat: '', diff: '', testOutput: null, test: null, review: null, qa: null, commits: [], branch: 'feature',
+      focus: 'review', canFix: false, canPost: true, role: 'reviewer', supersedes: null } as unknown as HilPayload;
+    const hil = newHilRequest({ taskId: task.id, phaseRunId: null, kind: 'approve_result', title: task.title, summary: '1 commit(s) — auto-answered by automation rule: posting 2 findings, skipping 1 nits; COMMENT', payload });
+    hil.status = 'answered'; hil.answeredVia = 'auto'; hil.response = { decision: 'approve', findings: {}, reviewEvent: 'comment' }; hil.answeredAt = now;
+    const notifier = new TelegramNotifier(app, { botToken: 'bot', chatId: '42', token: 'tok' });
+    return { hil, task, notifier };
+  };
+  const capture = async (fn: () => Promise<void>) => {
+    const calls: { method: string; body: Record<string, unknown> }[] = [];
+    const original = global.fetch;
+    global.fetch = (async (url: string, init: { body: string }) => {
+      calls.push({ method: url.split('/').pop()!, body: JSON.parse(init.body) });
+      return { json: async () => ({ ok: true, result: { message_id: 9 } }) };
+    }) as unknown as typeof global.fetch;
+    try { await fn(); } finally { global.fetch = original; }
+    return calls;
+  };
+
+  it('with the rule toggle on: one informational message, no decision buttons', async () => {
+    const { hil, task, notifier } = setup('sdlc-tg-aar-', true);
+    const calls = await capture(() => notifier.onHilAnswered(hil, task, `http://x/hil/${hil.id}`));
+    expect(calls.map((c) => c.method)).toEqual(['sendMessage']);
+    const body = calls[0]!.body as { text: string; parse_mode: string; reply_markup: { inline_keyboard: { text: string; url?: string; callback_data?: string }[][] } };
+    expect(body.parse_mode).toBe('HTML');
+    expect(body.text).toBe('<b>[approve_result]</b> Review &lt;PR 7&gt;\n<i>1 commit(s) — auto-answered by automation rule: posting 2 findings, skipping 1 nits; COMMENT</i>');
+    const buttons = body.reply_markup.inline_keyboard.flat();
+    expect(buttons[0]).toEqual({ text: '🔗 Open', url: `http://x/hil/${hil.id}?t=tok` });
+    expect(buttons.every((b) => b.callback_data === undefined && !!b.url)).toBe(true);
+  });
+
+  it('without the toggle: the plain auto-approve stays silent', async () => {
+    const { hil, task, notifier } = setup('sdlc-tg-aar-off-', false);
+    expect(await capture(() => notifier.onHilAnswered(hil, task, `http://x/hil/${hil.id}`))).toEqual([]);
+  });
+
+  it('a checkpoint answered by a human without a card stays silent, toggle or not', async () => {
+    const { hil, task, notifier } = setup('sdlc-tg-aar-web-', true);
+    hil.answeredVia = 'web';
+    expect(await capture(() => notifier.onHilAnswered(hil, task, `http://x/hil/${hil.id}`))).toEqual([]);
   });
 });

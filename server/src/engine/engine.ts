@@ -40,6 +40,8 @@ export interface CreateTaskInput {
   reviewMode?: 'conceptual' | 'line'; postReview?: boolean; title?: string;
   /** Reviewer tasks: approve the pull request without asking when the review came out clean. Default: true. */
   approveOnClean?: boolean;
+  /** Reviewer tasks: answer the review checkpoint with its defaults, with no human involved (automation rules). Default: false. */
+  autoAnswerReview?: boolean;
   /** Work on an existing branch instead of creating one ("start from this branch"). */
   branch?: string;
   /** An open pull request as the source: its head branch becomes the task branch, its base the task base. */
@@ -155,7 +157,7 @@ export class Engine {
       id, title, initialPrompt: prompt, refinedPrompt: null, repoPath, repoSlug: slug,
       baseRemote, baseBranch, branch: wt.branch, worktreePath: wt.worktreePath, pipelineName: spec.name,
       reviewMode: input.reviewMode ?? repoConfig.review_mode ?? 'conceptual', postReview: input.postReview ?? repoConfig.post_review ?? false,
-      approveOnClean: input.approveOnClean ?? true,
+      approveOnClean: input.approveOnClean ?? true, autoAnswerReview: input.autoAnswerReview ?? false,
       status: 'created', totalCostUsd: 0, prUrl: pr?.url ?? null, prNumber: pr?.number ?? null, prAuthor: pr?.author?.login ?? null, prFeedbackCursor: null, prFeedbackSeen: [], prHeadSha: pr?.headRefOid ?? null,
       reviewDecision: null, reviewDecisionSha: null,
       modelOverrides: input.modelOverrides ?? null, jiraKey, createdAt: now, updatedAt: now,
