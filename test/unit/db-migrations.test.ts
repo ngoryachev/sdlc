@@ -33,7 +33,7 @@ const blankTask = (id: string): Task => ({
   baseRemote: 'origin', baseBranch: 'main', branch: `sdlc/${id}`, worktreePath: '/w', pipelineName: 'auto',
   reviewMode: 'conceptual', postReview: false, status: 'created', totalCostUsd: 0, prUrl: null,
   prNumber: null, prFeedbackCursor: null, prHeadSha: null, reviewDecision: null, reviewDecisionSha: null,
-  modelOverrides: null, jiraKey: null, approveOnClean: true, prAuthor: null, createdAt: '', updatedAt: '',
+  modelOverrides: null, jiraKey: null, approveOnClean: true, prAuthor: null, prFeedbackSeen: [], createdAt: '', updatedAt: '',
 });
 
 describe('openDb schema_version bookkeeping', () => {
@@ -108,7 +108,7 @@ describe('openDb schema_version bookkeeping', () => {
     const db = openDb(file);
     try {
       // `insertTask` is positional, so each new column has to come last, in the order the migrations added them
-      expect(columns(file, 'tasks').slice(-3)).toEqual(['jira_key', 'approve_on_clean', 'pr_author']);
+      expect(columns(file, 'tasks').slice(-4)).toEqual(['jira_key', 'approve_on_clean', 'pr_author', 'pr_feedback_seen']);
       const store = new Store(db);
       const now = new Date().toISOString();
       store.insertTask({ ...blankTask('t_j'), jiraKey: 'ABC-1', createdAt: now, updatedAt: now });
@@ -186,7 +186,7 @@ describe('openDb schema_version bookkeeping, further cases', () => {
         id: 't_1', title: 'x', initialPrompt: 'p', refinedPrompt: null, repoPath: '/r', repoSlug: null,
         baseRemote: 'origin', baseBranch: 'main', branch: 'sdlc/t_1', worktreePath: '/w', pipelineName: 'auto',
         reviewMode: 'conceptual', postReview: false, status: 'created', totalCostUsd: 0, prUrl: null,
-        prNumber: null, prFeedbackCursor: null, prHeadSha: null, reviewDecision: null, reviewDecisionSha: null, modelOverrides: null, jiraKey: null, approveOnClean: true, prAuthor: null,
+        prNumber: null, prFeedbackCursor: null, prHeadSha: null, reviewDecision: null, reviewDecisionSha: null, modelOverrides: null, jiraKey: null, approveOnClean: true, prAuthor: null, prFeedbackSeen: [],
         createdAt: now, updatedAt: now,
       });
       // Columns added by the later migrations must be writable, not just present.
@@ -197,9 +197,10 @@ describe('openDb schema_version bookkeeping, further cases', () => {
       t.jiraKey = 'ABC-1';
       t.approveOnClean = false;
       t.prAuthor = 'alice';
+      t.prFeedbackSeen = ['review:1', 'comment:2'];
       store.updateTask(t);
       expect(store.getTask('t_1')!.prHeadSha).toBe('deadbeef');
-      expect(store.getTask('t_1')).toMatchObject({ reviewDecision: 'APPROVED', reviewDecisionSha: 'cafe', jiraKey: 'ABC-1', approveOnClean: false, prAuthor: 'alice' });
+      expect(store.getTask('t_1')).toMatchObject({ reviewDecision: 'APPROVED', reviewDecisionSha: 'cafe', jiraKey: 'ABC-1', approveOnClean: false, prAuthor: 'alice', prFeedbackSeen: ['review:1', 'comment:2'] });
       expect(store.getTask('t_1')!.modelOverrides).toEqual({ implement: { model: 'opus' } });
     } finally { db.close(); }
   });
@@ -232,12 +233,39 @@ describe('openDb schema_version bookkeeping, further cases', () => {
 
     const db = openDb(file);
     try {
-      expect(columns(file, 'tasks').at(-1)).toBe('pr_author');
+      expect(columns(file, 'tasks').slice(-2)).toEqual(['pr_author', 'pr_feedback_seen']);
       const store = new Store(db);
       expect(store.getTask('t_old')).toMatchObject({ prNumber: 7, prAuthor: null });
       // a new row goes through the positional insert with the column last
       store.insertTask({ ...blankTask('t_new'), prAuthor: 'bob', createdAt: now, updatedAt: now });
       expect(store.getTask('t_new')!.prAuthor).toBe('bob');
+    } finally { db.close(); }
+    expect(versions(file)).toEqual([CURRENT_SCHEMA_VERSION]);
+  });
+
+  it('a task written before the pr_feedback_seen migration loads with an empty seen set, and the column is added last', () => {
+    const file = dbFile('sdlc-db-pr-feedback-seen-');
+    const at = MIGRATIONS.findIndex((m) => m.includes('pr_feedback_seen'));   // found by content: later migrations are appended after it
+    expect(at).toBeGreaterThan(0);
+    handBuiltDb(file, at, [at]);
+    expect(columns(file, 'tasks')).toContain('pr_author');
+    expect(columns(file, 'tasks')).not.toContain('pr_feedback_seen');
+    const now = new Date().toISOString();
+    read(file, (db) => db.prepare('INSERT INTO tasks (id,title,initial_prompt,repo_path,base_branch,branch,worktree_path,pipeline_name,status,pr_url,pr_number,pr_feedback_cursor,created_at,updated_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)')
+      .run('t_old', 'x', 'p', '/r', 'main', 'sdlc/t_old', '/w', 'auto', 'pr_open', 'https://github.com/o/r/pull/7', 7, 'comment:2', now, now));
+
+    const db = openDb(file);
+    try {
+      expect(columns(file, 'tasks').at(-1)).toBe('pr_feedback_seen');
+      const store = new Store(db);
+      // NULL reads as an empty set; the legacy cursor is still there for the engine to migrate
+      expect(store.getTask('t_old')).toMatchObject({ prNumber: 7, prFeedbackCursor: 'comment:2', prFeedbackSeen: [] });
+      // a new row goes through the positional insert with the column last, and the update writes it too
+      store.insertTask({ ...blankTask('t_new'), prFeedbackSeen: ['a', 'b'], createdAt: now, updatedAt: now });
+      expect(store.getTask('t_new')!.prFeedbackSeen).toEqual(['a', 'b']);
+      const t = store.getTask('t_new')!;
+      t.prFeedbackSeen = ['a', 'b', 'c']; store.updateTask(t);
+      expect(store.getTask('t_new')!.prFeedbackSeen).toEqual(['a', 'b', 'c']);
     } finally { db.close(); }
     expect(versions(file)).toEqual([CURRENT_SCHEMA_VERSION]);
   });

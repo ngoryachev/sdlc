@@ -43,7 +43,10 @@ export interface Task {
   prNumber: number | null;
   /** GitHub login of the pull request's author; null until known (filled in on creation or by PR sync). */
   prAuthor: string | null;
+  /** Legacy: id of the last PR comment handled, by position. No longer written; read once to seed `prFeedbackSeen`, then cleared. */
   prFeedbackCursor: string | null;
+  /** Ids of PR comments/reviews already shown to the human (or filtered out as not feedback); they never open a pr_feedback request again. */
+  prFeedbackSeen: string[];
   /** Head commit of the PR the last review pass looked at (reviewer tasks re-review when it changes). */
   prHeadSha: string | null;
   /** GitHub's review verdict for the PR, as sdlc trusts it: `APPROVED` only while the head has not moved since, else what GitHub reports (or null). */

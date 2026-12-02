@@ -17,7 +17,7 @@ import { evalExpr } from '../pipeline/expr.js';
 import { renderBody, renderTemplate } from '../pipeline/template.js';
 import { jiraKeyFrom, withJiraKey } from './jira.js';
 import { adoptWorktree, branchNameFor, createWorktree, defaultBase, deleteLocalBranch, deleteRemoteBranch, diffAgainst, fetchBranch, git, isAncestor, isSdlcBranch, mergeLocally, push, pushBranch, recreateWorktree, refExists, remoteHasBranch, remotes, removeWorktree, renameBranch, repoToplevel, slugFromRemote, syncBranchWithRemote, syncLocalBase, taskCommitCount } from '../git/git.js';
-import { TRUSTED_ASSOCIATIONS, type GitHub, type MergeMethod, type PrInfo, type RepoAuth } from '../git/gh.js';
+import { TRUSTED_ASSOCIATIONS, type GitHub, type MergeMethod, type PrComment, type PrInfo, type RepoAuth } from '../git/gh.js';
 import type { RepoAccounts } from '../git/accounts.js';
 import type { Store } from '../store/repo.js';
 import type { EventBus } from '../store/events.js';
@@ -156,7 +156,7 @@ export class Engine {
       baseRemote, baseBranch, branch: wt.branch, worktreePath: wt.worktreePath, pipelineName: spec.name,
       reviewMode: input.reviewMode ?? repoConfig.review_mode ?? 'conceptual', postReview: input.postReview ?? repoConfig.post_review ?? false,
       approveOnClean: input.approveOnClean ?? true,
-      status: 'created', totalCostUsd: 0, prUrl: pr?.url ?? null, prNumber: pr?.number ?? null, prAuthor: pr?.author?.login ?? null, prFeedbackCursor: null, prHeadSha: pr?.headRefOid ?? null,
+      status: 'created', totalCostUsd: 0, prUrl: pr?.url ?? null, prNumber: pr?.number ?? null, prAuthor: pr?.author?.login ?? null, prFeedbackCursor: null, prFeedbackSeen: [], prHeadSha: pr?.headRefOid ?? null,
       reviewDecision: null, reviewDecisionSha: null,
       modelOverrides: input.modelOverrides ?? null, jiraKey, createdAt: now, updatedAt: now,
     };
@@ -1000,13 +1000,14 @@ export class Engine {
         break;
       }
       case 'pr_feedback': {
+        const p = hil.payload as Extract<typeof hil.payload, { kind: 'pr_feedback' }>;
+        // whatever the answer (fix all, fix some, skip), every comment the human was shown is handled: it never comes back
+        this.markPrFeedbackSeen(task, p.comments.map((c) => c.id));
         if (response.decision === 'approve') {
           await this.ensureWorktree(task);
-          const p = hil.payload as Extract<typeof hil.payload, { kind: 'pr_feedback' }>;
-          task.prFeedbackCursor = p.comments.at(-1)?.id ?? task.prFeedbackCursor;
-          // per comment: fix (default) or skip; skipped ones are marked read and never come back
+          // per comment: fix (default) or skip
           const picked = p.comments.filter((c) => response.comments?.[c.id] !== 'skip');
-          if (!picked.length) { closePhase('skipped', 'skipped'); store.updateTask(task); run.status = 'succeeded'; this.saveRun(run); this.setTaskStatus(task, 'pr_open'); return { done: true }; }
+          if (!picked.length) { closePhase('skipped', 'skipped'); run.status = 'succeeded'; this.saveRun(run); this.setTaskStatus(task, 'pr_open'); return { done: true }; }
           const text = picked.map((c) => `- ${c.author}${c.path ? ` (${c.path}${c.line ? `:${c.line}` : ''})` : ''}: ${c.body}`).join('\n');
           goBack(backTarget(['implement']), `Reviewers left comments on the pull request. Address each one, keep changes minimal, then stop.\n\n${text}${response.comment ? `\n\nAdditional guidance: ${response.comment}` : ''}`);
         } else { // skip: stay idle with the PR open
@@ -1091,13 +1092,19 @@ export class Engine {
     const fb = await this.d.github.prFeedback(task.repoPath, task.prNumber, auth);
     if (fb.state === 'MERGED') { await this.markMerged(task, auth); return { new: 0, state: fb.state }; }
     if (fb.state === 'CLOSED') { this.setTaskStatus(task, 'closed'); return { new: 0, state: fb.state }; }
-    const cursorIdx = task.prFeedbackCursor ? fb.comments.findIndex((c) => c.id === task.prFeedbackCursor) : -1;
-    const all = fb.comments.slice(cursorIdx + 1).filter((c) => c.body.trim());
+    this.migratePrFeedbackCursor(task, fb.comments);
+    // by id, not by position: GitHub's order shifts (inline comments of a pending review predate the review, deletions)
+    const seen = new Set(task.prFeedbackSeen);
+    const unseen = fb.comments.filter((c) => !seen.has(c.id));
+    const all = unseen.filter((c) => c.body.trim());
     const me = auth.user;   // the account sdlc posts with for this repo: its own comments (QA report, "addressed" notes) are never feedback
     const others = me ? all.filter((c) => c.author !== me) : all;
     const fresh = this.d.config.pr_feedback_from === 'anyone' ? others : others.filter((c) => !c.association || TRUSTED_ASSOCIATIONS.has(c.association));
     if (others.length !== fresh.length) events.emit('engine.warning', { taskId, message: `pr feedback: ignored ${others.length - fresh.length} comment(s) from non-collaborators (pr_feedback_from: collaborators)` }, { taskId });
-    if (!fresh.length && all.length) { task.prFeedbackCursor = all.at(-1)!.id; task.updatedAt = nowIso(); store.updateTask(task); }
+    // what is not feedback (empty, sdlc's own, non-collaborators) is settled now, so it is neither counted nor warned about again
+    const freshIds = new Set(fresh.map((c) => c.id));
+    const dropped = unseen.filter((c) => !freshIds.has(c.id)).map((c) => c.id);
+    if (dropped.length) this.markPrFeedbackSeen(task, dropped);
     if (!fresh.length) return { new: 0, state: fb.state };
     const hil = newHilRequest({ taskId, phaseRunId: null, kind: 'pr_feedback', title: task.title, summary: `${fresh.length} new comment(s) on the PR`,
       payload: { kind: 'pr_feedback', prUrl: task.prUrl ?? '', comments: fresh.map((c) => ({ id: c.id, author: c.author, body: c.body, path: c.path, line: c.line, url: c.url, reviewState: c.reviewState })) } });
@@ -1107,6 +1114,35 @@ export class Engine {
     run.status = 'waiting_hil'; this.saveRun(run);
     this.setTaskStatus(task, 'waiting_hil');
     return { new: fresh.length, hilId: hil.id, state: fb.state };
+  }
+
+  /** Adds comment ids to the task's handled set (deduplicated) and saves the task. */
+  private markPrFeedbackSeen(task: Task, ids: string[]): void {
+    const seen = new Set(task.prFeedbackSeen ?? []);
+    const before = seen.size;
+    for (const id of ids) seen.add(id);
+    if (seen.size === before) return;
+    task.prFeedbackSeen = [...seen];
+    task.updatedAt = nowIso(); this.d.store.updateTask(task);
+  }
+
+  /**
+   * A task from before `prFeedbackSeen` remembers handled feedback as a positional cursor (the last comment id handled).
+   * On its first poll that becomes the seen set: every comment up to and including the cursor. If the cursor's comment
+   * is gone, there is no telling what came after it, so everything there is now counts as handled (a warning says so)
+   * rather than flooding the human with the PR's whole history. The cursor is cleared and never written again.
+   */
+  private migratePrFeedbackCursor(task: Task, comments: PrComment[]): void {
+    const cursor = task.prFeedbackCursor;
+    if (!cursor) return;
+    if (!task.prFeedbackSeen?.length) {
+      const idx = comments.findIndex((c) => c.id === cursor);
+      const ids = (idx >= 0 ? comments.slice(0, idx + 1) : comments).map((c) => c.id);
+      if (idx < 0) this.d.events.emit('engine.warning', { taskId: task.id, message: `pr feedback: legacy cursor ${cursor} not found; marked ${ids.length} existing comment(s) as seen` }, { taskId: task.id });
+      task.prFeedbackSeen = [...new Set([...(task.prFeedbackSeen ?? []), ...ids])];
+    }
+    task.prFeedbackCursor = null;
+    task.updatedAt = nowIso(); this.d.store.updateTask(task);
   }
 
   roleOfTask(taskId: string): TaskRole {

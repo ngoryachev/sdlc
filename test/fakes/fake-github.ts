@@ -54,7 +54,15 @@ export class FakeGitHub implements GitHub {
     if (this.failPrList.has(cwd)) throw new Error('gh pr list --repo failed: HTTP 502: Bad Gateway');
     return [...this.prs.values()].filter((p) => p.state === 'OPEN').map((p) => ({ number: p.number, url: p.url, title: p.title, author: p.author ?? null, isDraft: p.isDraft, baseRefName: p.baseRefName, headRefName: p.headRefName, reviews: [...(this.submittedReviews.get(p.number) ?? [])] }));
   }
-  comment(n: number, c: Partial<PrComment> & { body: string }): void { const list = this.feedback.get(n) ?? []; list.push({ id: `comment:${list.length + 1}`, author: 'alice', association: 'COLLABORATOR', url: `https://github.test/c/${list.length + 1}`, createdAt: new Date(Date.now() + list.length).toISOString(), ...c }); this.feedback.set(n, list); }
+  private commentSeq = 0;
+  /** Adds a comment (ids stay unique across removals); returns its id. */
+  comment(n: number, c: Partial<PrComment> & { body: string }): string {
+    const list = this.feedback.get(n) ?? []; const k = ++this.commentSeq;
+    const full: PrComment = { id: `comment:${k}`, author: 'alice', association: 'COLLABORATOR', url: `https://github.test/c/${k}`, createdAt: new Date(Date.now() + k).toISOString(), ...c };
+    list.push(full); this.feedback.set(n, list); return full.id;
+  }
+  /** Deletes a comment from a PR, as when its author removes it on GitHub. */
+  removeComment(n: number, id: string): void { this.feedback.set(n, (this.feedback.get(n) ?? []).filter((c) => c.id !== id)); }
   async prCreate(o: { head: string; base: string; title: string; body: string; draft: boolean }, auth?: RepoAuth): Promise<{ url: string; number: number }> {
     if (!this.has(o.head)) throw new Error(`head ${o.head} is not on the remote`);
     if (!this.has(o.base)) throw new Error(`base ${o.base} is not on the remote`);
