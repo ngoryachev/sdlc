@@ -1096,12 +1096,15 @@ export class Engine {
     // by id, not by position: GitHub's order shifts (inline comments of a pending review predate the review, deletions)
     const seen = new Set(task.prFeedbackSeen);
     const unseen = fb.comments.filter((c) => !seen.has(c.id));
-    const all = unseen.filter((c) => c.body.trim());
+    // the body of an APPROVED review is a sign-off, not a request for changes; inline comments inside it carry
+    // `inline:*` ids and no reviewState, so they still count
+    const isApprovedReviewBody = (c: PrComment) => c.id.startsWith('review:') && c.reviewState === 'APPROVED';
+    const all = unseen.filter((c) => c.body.trim() && !isApprovedReviewBody(c));
     const me = auth.user;   // the account sdlc posts with for this repo: its own comments (QA report, "addressed" notes) are never feedback
     const others = me ? all.filter((c) => c.author !== me) : all;
     const fresh = this.d.config.pr_feedback_from === 'anyone' ? others : others.filter((c) => !c.association || TRUSTED_ASSOCIATIONS.has(c.association));
     if (others.length !== fresh.length) events.emit('engine.warning', { taskId, message: `pr feedback: ignored ${others.length - fresh.length} comment(s) from non-collaborators (pr_feedback_from: collaborators)` }, { taskId });
-    // what is not feedback (empty, sdlc's own, non-collaborators) is settled now, so it is neither counted nor warned about again
+    // what is not feedback (empty, APPROVED review bodies, sdlc's own, non-collaborators) is settled now, so it is neither counted nor warned about again
     const freshIds = new Set(fresh.map((c) => c.id));
     const dropped = unseen.filter((c) => !freshIds.has(c.id)).map((c) => c.id);
     if (dropped.length) this.markPrFeedbackSeen(task, dropped);
