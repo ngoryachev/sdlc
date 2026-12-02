@@ -21,6 +21,10 @@ export type TranslateLang = typeof TRANSLATE_LANGS[number];
 /** Shown in the language selector; the model is told the English name. */
 export const TRANSLATE_LANG_NAMES: Record<TranslateLang, string> = { ru: 'Russian', uk: 'Ukrainian', sv: 'Swedish' };
 
+/** A reviewing account's own verdict on a pull request, in GitHub's review states. */
+export type OwnReview = 'APPROVED' | 'COMMENTED' | 'CHANGES_REQUESTED';
+export const OWN_REVIEWS: readonly OwnReview[] = ['APPROVED', 'COMMENTED', 'CHANGES_REQUESTED'];
+
 export interface Task {
   id: string;
   title: string;
@@ -55,6 +59,13 @@ export interface Task {
   reviewDecision: string | null;
   /** PR head an `APPROVED` was first seen at; once the head differs the approval is treated as stale and dropped locally. */
   reviewDecisionSha: string | null;
+  /**
+   * Reviewer tasks only: what the account sdlc reviews this repository with last decided on the PR (posted by sdlc or
+   * by hand on GitHub). `APPROVED` is kept only while it sits on the current PR head; null = no verdict to show.
+   */
+  ownReview: OwnReview | null;
+  /** Commit the review behind `ownReview` was submitted on. */
+  ownReviewSha: string | null;
   modelOverrides: ModelOverrides | null;
   /** Issue key found in the task prompt (`ABC-123`), used in the branch name, the PR title and commit subjects. */
   jiraKey: string | null;

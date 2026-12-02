@@ -2,7 +2,7 @@ import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import type { GhAccount, GhRepo, GitHub, MergeMethod, PrComment, PrInfo, PrListItem, RepoAuth, ReviewEventName, ReviewLineComment } from '../../server/src/git/gh.js';
+import type { GhAccount, GhRepo, GitHub, MergeMethod, PrComment, PrInfo, PrListItem, PrReview, RepoAuth, ReviewEventName, ReviewLineComment } from '../../server/src/git/gh.js';
 import { reviewBody } from '../../server/src/git/gh.js';
 
 const ENV = { ...process.env, GIT_AUTHOR_NAME: 'gh', GIT_AUTHOR_EMAIL: 'gh@test', GIT_COMMITTER_NAME: 'gh', GIT_COMMITTER_EMAIL: 'gh@test' };
@@ -18,8 +18,9 @@ export class FakeGitHub implements GitHub {
   reviewDecisions = new Map<number, string>();
   /** Every review posted through `postReview`. */
   reviews: { number: number; event: ReviewEventName; body: string; comments: ReviewLineComment[] }[] = [];
-  /** Reviews as `gh pr list` reports them per PR: everything posted through `postReview`, plus what a test adds with `addReview`. */
-  submittedReviews = new Map<number, { author: { login: string } | null; state: string }[]>();
+  /** Reviews as `gh pr list` / `gh pr view` report them per PR: everything posted through `postReview`, plus what a test adds with `addReview`. */
+  submittedReviews = new Map<number, PrReview[]>();
+  private reviewSeq = 0;
   /** Repositories (the `cwd` of the call) whose `prList` fails, as when gh cannot reach GitHub for one of them. */
   failPrList = new Set<string>();
   /** PR numbers whose `prView` fails (GitHub flaking right after the PR was opened). */
@@ -39,15 +40,30 @@ export class FakeGitHub implements GitHub {
 
   private has(branch: string) { try { g(this.bare, ['rev-parse', '--verify', '--quiet', `refs/heads/${branch}`]); return true; } catch { return false; } }
   private pr(n: number) { const p = this.prs.get(n); if (!p) throw new Error(`no PR #${n}`); return p; }
+  private headOf(n: number): string | undefined { const p = this.prs.get(n); return p && this.has(p.headRefName) ? g(this.bare, ['rev-parse', `refs/heads/${p.headRefName}`]) : undefined; }
 
   /** Head commit is read from the bare repository, so a push by a test is what "new commits in the PR" means. */
-  async prView(_cwd: string, n: number): Promise<PrInfo> { if (this.failPrView.has(n)) throw new Error(`gh pr view ${n} failed: HTTP 502: Bad Gateway`); const p = this.pr(n); return { ...p, headRefOid: this.has(p.headRefName) ? g(this.bare, ['rev-parse', `refs/heads/${p.headRefName}`]) : undefined, reviewDecision: this.reviewDecisions.get(n) }; }
+  async prView(_cwd: string, n: number): Promise<PrInfo> { if (this.failPrView.has(n)) throw new Error(`gh pr view ${n} failed: HTTP 502: Bad Gateway`); const p = this.pr(n); return { ...p, headRefOid: this.headOf(n), reviewDecision: this.reviewDecisions.get(n), reviews: (this.submittedReviews.get(n) ?? []).map((r) => ({ ...r })) }; }
   /** Approve, request changes or drop the review decision of a PR, as a human would on GitHub. */
   setReviewDecision(n: number, decision: 'APPROVED' | 'CHANGES_REQUESTED' | 'REVIEW_REQUIRED' | null): void { if (decision === null) this.reviewDecisions.delete(n); else this.reviewDecisions.set(n, decision); }
   /** Open a PR for a branch that is already on the remote (someone else's pull request, unless `author` says otherwise). */
   openPr(head: string, base: string, title = head, body = '', author = 'alice', isDraft = false): number { const number = this.next++; this.prs.set(number, { number, url: `https://github.test/test/repo/pull/${number}`, title, body, headRefName: head, baseRefName: base, state: 'OPEN', isDraft, author: { login: author } }); return number; }
-  /** A review somebody left on the PR; `PENDING` is one that was started and not submitted. */
-  addReview(n: number, login: string, state = 'COMMENTED'): void { const list = this.submittedReviews.get(n) ?? []; list.push({ author: { login }, state }); this.submittedReviews.set(n, list); }
+  /**
+   * A review somebody left on the PR; `PENDING` is one that was started and not submitted. It is stamped like GitHub
+   * does: a submission time later than every earlier review's, and the commit the PR head was at (`commit` overrides it).
+   */
+  addReview(n: number, login: string, state = 'COMMENTED', commit?: string): void {
+    const list = this.submittedReviews.get(n) ?? [];
+    const oid = commit ?? this.headOf(n);
+    list.push({ author: { login }, state, submittedAt: new Date(Date.UTC(2026, 0, 1) + ++this.reviewSeq * 1000).toISOString(), commit: oid ? { oid } : null });
+    this.submittedReviews.set(n, list);
+  }
+  /** Dismiss the account's latest approval or change request, as a maintainer does on GitHub: that review turns `DISMISSED`. */
+  dismissReview(n: number, login: string): void {
+    const r = (this.submittedReviews.get(n) ?? []).filter((x) => x.author?.login.toLowerCase() === login.toLowerCase() && ['APPROVED', 'CHANGES_REQUESTED'].includes(x.state)).at(-1);
+    if (!r) throw new Error(`no review by ${login} to dismiss on PR #${n}`);
+    r.state = 'DISMISSED';
+  }
   /** Open pull requests, as `gh pr list --state open` answers. */
   async prList(cwd: string): Promise<PrListItem[]> {
     this.prListCalls.push(cwd);
