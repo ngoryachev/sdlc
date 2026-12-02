@@ -35,7 +35,9 @@ export class HilPhaseExecutor implements PhaseExecutor<HilPhaseSpec> {
     const hil = newHilRequest({ taskId: task.id, phaseRunId: pr.id, kind: phase.hil, title, summary, payload, expiresAt });
     if (auto) {
       // nothing for the human to decide: the checkpoint is stored already answered, so the phases that read it
-      // (publish looks up the latest approved review) still find it, and no card or notification is sent out
+      // (publish looks up the latest approved review) still find it, and no card with decision buttons is sent out;
+      // a review checkpoint answered for an automation rule (`task.autoAnswerReview`) gets one informational
+      // Telegram message instead (TelegramNotifier.onHilAnswered), so the posted review does not go unnoticed
       hil.status = 'answered'; hil.response = auto.response; hil.answeredVia = 'auto'; hil.answeredAt = nowIso();
       store.insertHil(hil);
       pr.resultText = auto.reason;
@@ -54,26 +56,10 @@ export class HilPhaseExecutor implements PhaseExecutor<HilPhaseSpec> {
  * The answer a checkpoint with nothing to decide gets from the pipeline itself, or null when a human is needed.
  * The decision comes from the same defaults the UI proposes (`defaultFindingActions` / `defaultReviewEvent`),
  * so what is auto-approved is exactly what the human would have confirmed without touching anything.
+ * A task started by an automation rule with `auto_answer_review` also takes those defaults when they post findings.
  */
-async function autoAnswer(payload: HilPayload, ctx: PhaseContext): Promise<{ response: HilResponse; reason: string } | null> {
-  if (payload.kind === 'approve_result') {
-    const findings = defaultFindingActions(payload, null);
-    const reviewEvent = defaultReviewEvent(payload);
-    // `approve` requires a real review verdict, so a failed, skipped or out-of-segment review still asks the human;
-    // a qa gate (focus 'qa') exists only when QA reported issues and is never auto-passed
-    if (reviewEvent !== 'approve') return null;
-    if (Object.values(findings).some((a) => a === 'fix' || a === 'post')) return null;
-    // approving someone else's pull request is a published act: a task may be told not to do it on its own
-    if (ctx.role === 'reviewer' && !ctx.task.approveOnClean) return null;
-    // only a reviewer with a pull request publishes the approval; an author's `approve` is forced to COMMENT, and
-    // without a PR `publish` has nothing to post on, so neither may claim it in the reason a human reads
-    const approves = ctx.role === 'reviewer' && payload.canPost;
-    // GitHub rejects an approval of your own pull request (422) and `publish` has no on_fail: an unattended
-    // auto-approve would fail the task, so this one checkpoint is left to the human, who can downgrade the event
-    if (approves && await isOwnPr(ctx)) return null;
-    const reason = `auto-approved: no finding needs fixing or publishing${approves ? '; approving the pull request' : ''}`;
-    return { response: { decision: 'approve', findings, reviewEvent }, reason };
-  }
+async function autoAnswer(payload: HilPayload, ctx: PhaseContext): Promise<AutoAnswer | null> {
+  if (payload.kind === 'approve_result') return (await autoApproveClean(payload, ctx)) ?? (await autoAnswerByRule(payload, ctx));
   if (payload.kind === 'refine_prompt') {
     const clarify = (ctx.tpl.phases as Record<string, { structured?: unknown; status?: string } | undefined>).clarify;
     if (clarify?.status !== 'succeeded' || !clarify.structured) return null;
@@ -82,6 +68,50 @@ async function autoAnswer(payload: HilPayload, ctx: PhaseContext): Promise<{ res
     return { response: { decision: 'approve' }, reason: 'auto-approved: clarify had no questions' };
   }
   return null;
+}
+
+type AutoAnswer = { response: HilResponse; reason: string };
+type ApproveResultPayload = Extract<HilPayload, { kind: 'approve_result' }>;
+
+/** A review with nothing to fix or publish: approved for every task, as before automation rules could answer more. */
+async function autoApproveClean(payload: ApproveResultPayload, ctx: PhaseContext): Promise<AutoAnswer | null> {
+  const findings = defaultFindingActions(payload, null);
+  const reviewEvent = defaultReviewEvent(payload);
+  // `approve` requires a real review verdict, so a failed, skipped or out-of-segment review still asks the human;
+  // a qa gate (focus 'qa') exists only when QA reported issues and is never auto-passed
+  if (reviewEvent !== 'approve') return null;
+  if (Object.values(findings).some((a) => a === 'fix' || a === 'post')) return null;
+  // approving someone else's pull request is a published act: a task may be told not to do it on its own
+  if (ctx.role === 'reviewer' && !ctx.task.approveOnClean) return null;
+  // only a reviewer with a pull request publishes the approval; an author's `approve` is forced to COMMENT, and
+  // without a PR `publish` has nothing to post on, so neither may claim it in the reason a human reads
+  const approves = ctx.role === 'reviewer' && payload.canPost;
+  // GitHub rejects an approval of your own pull request (422) and `publish` has no on_fail: an unattended
+  // auto-approve would fail the task, so this one checkpoint is left to the human, who can downgrade the event
+  if (approves && await isOwnPr(ctx)) return null;
+  const reason = `auto-approved: no finding needs fixing or publishing${approves ? '; approving the pull request' : ''}`;
+  return { response: { decision: 'approve', findings, reviewEvent }, reason };
+}
+
+/**
+ * A task started by an automation rule with `auto_answer_review` takes the form's defaults as its answer: blocking and
+ * should_fix findings are posted, nits skipped, and the event is APPROVE or COMMENT exactly as the form preselects it.
+ * Only a reviewer's review checkpoint on a pull request qualifies; a failed or skipped review, a QA gate or a task
+ * without a PR still waits for the human.
+ */
+async function autoAnswerByRule(payload: ApproveResultPayload, ctx: PhaseContext): Promise<AutoAnswer | null> {
+  const { task } = ctx;
+  if (!task.autoAnswerReview || ctx.role !== 'reviewer' || payload.focus !== 'review' || !payload.canPost || !payload.review) return null;
+  const findings = defaultFindingActions(payload, null);
+  const reviewEvent = defaultReviewEvent(payload);
+  // an approval keeps the guards of the clean path: the task may be told not to approve, and GitHub rejects an
+  // approval of one's own pull request; a COMMENT review is fine on one's own PR
+  if (reviewEvent === 'approve' && (!task.approveOnClean || await isOwnPr(ctx))) return null;
+  const actions = Object.values(findings);
+  const posting = actions.filter((a) => a === 'post').length;
+  const skipping = actions.filter((a) => a === 'skip').length;
+  const reason = `auto-answered by automation rule: posting ${posting} findings, skipping ${skipping} nits; ${reviewEvent.toUpperCase()}`;
+  return { response: { decision: 'approve', findings, reviewEvent }, reason };
 }
 
 /**

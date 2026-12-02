@@ -37,6 +37,8 @@ export interface Task {
   postReview: boolean;
   /** A reviewer task whose review came out clean approves the pull request without asking the human first. */
   approveOnClean: boolean;
+  /** Started by an automation rule with `auto_answer_review`: the review checkpoint is answered with its defaults, no human involved. */
+  autoAnswerReview: boolean;
   status: TaskStatus;
   totalCostUsd: number;
   prUrl: string | null;
