@@ -293,7 +293,7 @@ describe('telegram link buttons', () => {
   const setup = async (o: { jiraUrl?: string } = {}) => {
     const dir = tmpDir('sdlc-tg-links-');
     const repo = makeRepo(dir, { 'a.txt': 'x\n' });
-    sh(repo, ['remote', 'add', 'origin', 'https://github.com/me/shop.git']);   // nothing is pushed there; it is only where repoSlug comes from
+    sh(repo, ['remote', 'add', 'origin', 'https://github.com/me/shop.git']);   // where repoSlug comes from; the engine does try to reach it, and vitest.config.ts forbids git the network
     const app = testApp(dir, quickRunner(), { max_loops: 0, repos: [{ name: 'shop', path: repo, gh_user: 'tester', ...(o.jiraUrl ? { jira_url: o.jiraUrl } : {}) }] }, new FakeGitHub(repo));
     const created = await app.engine.createTask({ prompt: 'ABC-123 change a', repoPath: repo, pipeline: 'quick', baseRemote: null });
     await app.engine.advance(created.id);
