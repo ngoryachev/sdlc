@@ -26,6 +26,14 @@ export class FakeGitHub implements GitHub {
   failPrView = new Set<number>();
   /** The `cwd` of every `prList` call. */
   prListCalls: string[] = [];
+  /** Per repository (`cwd`): who `prAuthors` and `assignees` return; without an entry, the authors of `prs` and nobody. */
+  prAuthorLists = new Map<string, string[]>();
+  assigneeLists = new Map<string, string[]>();
+  /** Repositories (`cwd`) whose `prAuthors` / `assignees` fails; each source fails on its own. */
+  failPrAuthors = new Set<string>();
+  failAssignees = new Set<string>();
+  /** Every `prAuthors` / `assignees` call, with the account it was made as. */
+  peopleCalls: { source: 'prAuthors' | 'assignees'; cwd: string; user: string | null }[] = [];
   private next = 1;
   constructor(public bare: string, private opts: { accounts?: GhAccount[]; pushers?: string[] } = {}) {}
 
@@ -53,6 +61,17 @@ export class FakeGitHub implements GitHub {
     this.prListCalls.push(cwd);
     if (this.failPrList.has(cwd)) throw new Error('gh pr list --repo failed: HTTP 502: Bad Gateway');
     return [...this.prs.values()].filter((p) => p.state === 'OPEN').map((p) => ({ number: p.number, url: p.url, title: p.title, author: p.author ?? null, isDraft: p.isDraft, baseRefName: p.baseRefName, headRefName: p.headRefName, reviews: [...(this.submittedReviews.get(p.number) ?? [])] }));
+  }
+  /** Authors of pull requests in every state, newest first, as `gh pr list --state all` answers. */
+  async prAuthors(cwd: string, auth: RepoAuth): Promise<string[]> {
+    this.peopleCalls.push({ source: 'prAuthors', cwd, user: auth.user });
+    if (this.failPrAuthors.has(cwd)) throw new Error('gh pr list --repo failed: HTTP 502: Bad Gateway');
+    return this.prAuthorLists.get(cwd) ?? [...this.prs.values()].reverse().flatMap((p) => (p.author ? [p.author.login] : []));
+  }
+  async assignees(cwd: string, auth: RepoAuth): Promise<string[]> {
+    this.peopleCalls.push({ source: 'assignees', cwd, user: auth.user });
+    if (this.failAssignees.has(cwd)) throw new Error('gh api --paginate failed: HTTP 403: Forbidden');
+    return this.assigneeLists.get(cwd) ?? [];
   }
   private commentSeq = 0;
   /** Adds a comment (ids stay unique across removals); returns its id. */
