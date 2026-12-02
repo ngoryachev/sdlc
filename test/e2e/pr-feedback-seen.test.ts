@@ -57,9 +57,9 @@ async function expectQuiet(ctx: Ctx) {
 }
 
 describe('pr_feedback remembers handled comments by id', () => {
-  it('skip: the same comments, including a single APPROVED review with a body, never come back', async () => {
+  it('skip: the same comments, including a single COMMENTED review with a body, never come back', async () => {
     const ctx = await authorTask('sdlc-fbseen-skip-');
-    const review = ctx.gh.comment(ctx.n, { id: 'review:PRR_kwDOabc', body: 'LGTM, nice work', reviewState: 'APPROVED' });
+    const review = ctx.gh.comment(ctx.n, { id: 'review:PRR_kwDOabc', body: 'LGTM, nice work', reviewState: 'COMMENTED' });
     const c = ctx.gh.comment(ctx.n, { body: 'maybe rename foo' });
     const r = await ctx.app.engine.pollPrFeedback(ctx.id);
     expect(r.new).toBe(2);
