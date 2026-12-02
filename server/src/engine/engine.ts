@@ -1128,19 +1128,19 @@ export class Engine {
 
   /**
    * A task from before `prFeedbackSeen` remembers handled feedback as a positional cursor (the last comment id handled).
-   * On its first poll that becomes the seen set: every comment up to and including the cursor. If the cursor's comment
-   * is gone, there is no telling what came after it, so everything there is now counts as handled (a warning says so)
-   * rather than flooding the human with the PR's whole history. The cursor is cleared and never written again.
+   * On its first poll that becomes part of the seen set: every comment up to and including the cursor. If the cursor's
+   * comment is gone, there is no telling what came after it, so everything there is now counts as handled (a warning
+   * says so) rather than flooding the human with the PR's whole history. The cursor is cleared and never written again.
+   * Runs whenever a cursor is still set, even if the seen set is not empty: a request open at upgrade time and answered
+   * after it already fills the set with its own comments, and those up to the cursor must still count as handled.
    */
   private migratePrFeedbackCursor(task: Task, comments: PrComment[]): void {
     const cursor = task.prFeedbackCursor;
     if (!cursor) return;
-    if (!task.prFeedbackSeen?.length) {
-      const idx = comments.findIndex((c) => c.id === cursor);
-      const ids = (idx >= 0 ? comments.slice(0, idx + 1) : comments).map((c) => c.id);
-      if (idx < 0) this.d.events.emit('engine.warning', { taskId: task.id, message: `pr feedback: legacy cursor ${cursor} not found; marked ${ids.length} existing comment(s) as seen` }, { taskId: task.id });
-      task.prFeedbackSeen = [...new Set([...(task.prFeedbackSeen ?? []), ...ids])];
-    }
+    const idx = comments.findIndex((c) => c.id === cursor);
+    const ids = (idx >= 0 ? comments.slice(0, idx + 1) : comments).map((c) => c.id);
+    if (idx < 0) this.d.events.emit('engine.warning', { taskId: task.id, message: `pr feedback: legacy cursor ${cursor} not found; marked ${ids.length} existing comment(s) as seen` }, { taskId: task.id });
+    task.prFeedbackSeen = [...new Set([...(task.prFeedbackSeen ?? []), ...ids])];
     task.prFeedbackCursor = null;
     task.updatedAt = nowIso(); this.d.store.updateTask(task);
   }
