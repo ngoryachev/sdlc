@@ -1,7 +1,7 @@
 import { describe, it, expect } from 'vitest';
 import fs from 'node:fs';
 import path from 'node:path';
-import type { HilRequest } from '@sdlc/shared';
+import type { HilRequest, SdlcEvent } from '@sdlc/shared';
 import { FakeRunner } from '../fakes/fake-runner.js';
 import { FakeGitHub } from '../fakes/fake-github.js';
 import { makeRemoteRepo, testApp, tmpDir } from '../helpers.js';
@@ -37,8 +37,10 @@ async function authorTask(prefix: string) {
   await app.engine.settled(t.id);
   const task = await app.engine.createPrForTask(t.id, { title: 'The work' });
   expect([task.status, task.prNumber]).toEqual(['pr_open', 1]);
+  const warnings: string[] = [];
+  app.events.on((e: SdlcEvent) => { if (e.type === 'engine.warning') warnings.push((e.payload as { message: string }).message); });
   prompts.length = 0;
-  return { gh, app, prompts, id: t.id, n: task.prNumber! };
+  return { gh, app, prompts, warnings, id: t.id, n: task.prNumber! };
 }
 
 type Ctx = Awaited<ReturnType<typeof authorTask>>;
@@ -98,5 +100,53 @@ describe('pr_feedback ignores the body of an APPROVED review', () => {
       expect(hil.payload.kind === 'pr_feedback' && hil.payload.comments[0]?.reviewState).toBe(reviewState);
       expect(task(ctx).status).toBe('waiting_hil');
     }
+  });
+});
+
+describe('pr_feedback APPROVED filter: edge cases', () => {
+  it('an APPROVED review from a non-collaborator is dropped silently, without a non-collaborator warning', async () => {
+    const ctx = await authorTask('sdlc-fbapproved-outsider-');
+    const review = ctx.gh.comment(ctx.n, { id: 'review:PRR_outsider', body: 'LGTM', reviewState: 'APPROVED', author: 'mallory', association: 'NONE' });
+    await expectQuiet(ctx);
+    expect(task(ctx).prFeedbackSeen).toEqual([review]);
+    expect(ctx.warnings).toEqual([]);
+  });
+
+  it('APPROVED next to CHANGES_REQUESTED: only the CHANGES_REQUESTED review opens the request', async () => {
+    const ctx = await authorTask('sdlc-fbapproved-mixed-');
+    const approved = ctx.gh.comment(ctx.n, { id: 'review:PRR_a', body: 'looks good to me', reviewState: 'APPROVED', author: 'bob' });
+    const changes = ctx.gh.comment(ctx.n, { id: 'review:PRR_c', body: 'please handle the null case', reviewState: 'CHANGES_REQUESTED' });
+    const r = await ctx.app.engine.pollPrFeedback(ctx.id);
+    expect(r.new).toBe(1);
+    expect(idsOf(ctx.app.store.getHil(r.hilId!)!)).toEqual([changes]);
+    expect(task(ctx).prFeedbackSeen).toEqual([approved]);
+  });
+
+  it('an APPROVED review posted after a skipped request does not reopen anything', async () => {
+    const ctx = await authorTask('sdlc-fbapproved-after-');
+    const c = ctx.gh.comment(ctx.n, { body: 'nit: typo in the title' });
+    const r = await ctx.app.engine.pollPrFeedback(ctx.id);
+    expect(r.new).toBe(1);
+    await ctx.app.engine.respondHil(r.hilId!, { decision: 'skip' }, 'web');
+    await ctx.app.engine.settled(ctx.id);
+    expect(task(ctx).status).toBe('pr_open');
+    const review = ctx.gh.comment(ctx.n, { id: 'review:PRR_late', body: 'Approving, thanks', reviewState: 'APPROVED' });
+    await expectQuiet(ctx);
+    expect(task(ctx).prFeedbackSeen).toEqual([c, review]);
+  });
+
+  it('a non-review item that happens to carry reviewState APPROVED is not filtered (the rule keys on review: ids)', async () => {
+    const ctx = await authorTask('sdlc-fbapproved-prefix-');
+    const inline = ctx.gh.comment(ctx.n, { id: 'inline:7', body: 'rename this', path: 'a.ts', line: 1, reviewState: 'APPROVED' });
+    const r = await ctx.app.engine.pollPrFeedback(ctx.id);
+    expect(r.new).toBe(1);
+    expect(idsOf(ctx.app.store.getHil(r.hilId!)!)).toEqual([inline]);
+  });
+
+  it('an APPROVED review with a whitespace-only body is dropped like an empty one', async () => {
+    const ctx = await authorTask('sdlc-fbapproved-blank-');
+    const review = ctx.gh.comment(ctx.n, { id: 'review:PRR_blank', body: '  \n ', reviewState: 'APPROVED' });
+    await expectQuiet(ctx);
+    expect(task(ctx).prFeedbackSeen).toEqual([review]);
   });
 });
