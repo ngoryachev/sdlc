@@ -76,6 +76,8 @@ export const api = {
   repos: () => req<{ repos: RegisteredRepo[] }>('GET', '/repos'),
   githubRepos: (account?: string, fresh = false) => req<{ account: string | null; repos: GhRepoRow[] }>('GET', `/repos/github?${new URLSearchParams({ ...(account ? { account } : {}), ...(fresh ? { fresh: '1' } : {}) })}`),
   addRepo: (b: { path?: string; slug?: string; gh_user?: string | null }) => req<{ name: string; path: string; ghUser: string | null }>('POST', '/repos', { ...b, gh_user: b.gh_user ?? undefined }),
+  /** Logins to suggest as pull request authors; non-empty `errors` means that GitHub did not answer everything and the list may be incomplete. */
+  repoAuthors: (name: string) => req<{ authors: string[]; errors: string[] }>('GET', `/repos/${encodeURIComponent(name)}/authors`),
   repoFiles: (name: string) => req<{ files: RepoFileMeta[] }>('GET', `/repos/${encodeURIComponent(name)}/files`),
   /** multipart, so it bypasses req(): the file is sent as it is, and only its path ever comes back. */
   uploadRepoFile: async (name: string, env: string, file: File) => {

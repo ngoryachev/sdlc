@@ -22,7 +22,7 @@ describe('the task URLs on the HTTP responses', () => {
   const setup = async (o: { jiraUrl?: string } = {}) => {
     const dir = tmpDir('sdlc-task-links-');
     const repo = makeRepo(dir, { 'a.txt': 'x\n' });
-    sh(repo, ['remote', 'add', 'origin', 'https://github.com/me/shop.git']);   // nothing is pushed; this is only where repoSlug comes from
+    sh(repo, ['remote', 'add', 'origin', 'https://github.com/me/shop.git']);   // where repoSlug comes from; the engine does try to reach it, and vitest.config.ts forbids git the network
     const app = testApp(dir, runner(), { repos: [{ name: 'shop', path: repo, gh_user: 'tester', ...(o.jiraUrl ? { jira_url: o.jiraUrl } : {}) }] }, new FakeGitHub(repo));
     const task = await app.engine.createTask({ prompt: 'ABC-123 add a flag', repoPath: repo, pipeline: 'quick', baseRemote: null });
     await app.engine.advance(task.id);

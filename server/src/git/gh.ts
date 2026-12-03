@@ -41,6 +41,10 @@ export interface GitHub {
   prView(cwd: string, number: number, auth: RepoAuth): Promise<PrInfo>;
   /** Open pull requests of the repository (the newest 200). */
   prList(cwd: string, auth: RepoAuth): Promise<PrListItem[]>;
+  /** Logins that opened the newest 200 pull requests of any state, newest first, spelled the way `prList` spells them (a bot is `app/<name>`). */
+  prAuthors(cwd: string, auth: RepoAuth): Promise<string[]>;
+  /** People who can be assigned in the repository (those with access to it). Bots are left out: REST spells them `<name>[bot]`, which `prList` never does. */
+  assignees(cwd: string, auth: RepoAuth): Promise<string[]>;
   prCreate(o: { cwd: string; head: string; base: string; title: string; body: string; draft: boolean }, auth: RepoAuth): Promise<{ url: string; number: number }>;
   prMerge(cwd: string, number: number, method: MergeMethod, auth: RepoAuth): Promise<void>;
   prEditBase(cwd: string, number: number, base: string, auth: RepoAuth): Promise<void>;
@@ -60,6 +64,13 @@ export function reviewBody(o: { event: ReviewEventName; body: string; comments: 
   if (o.event === 'REQUEST_CHANGES') return 'Changes requested, see the comments.';
   if (o.event === 'COMMENT' && o.comments.length) return 'See the comments.';
   return o.body;
+}
+
+/** Union of login lists without duplicates; logins are compared ignoring case and the first spelling wins. */
+export function mergeLogins(...lists: string[][]): string[] {
+  const seen = new Map<string, string>();
+  for (const login of lists.flat()) if (login && !seen.has(login.toLowerCase())) seen.set(login.toLowerCase(), login);
+  return [...seen.values()];
 }
 
 /**
@@ -128,6 +139,9 @@ export class GhCli implements GitHub {
   private accountsCache = new TtlCache<GhAccount[]>(60_000);
   private repos = new TtlCache<GhRepo[]>(5 * 60_000);
   private infos = new TtlCache<{ slug: string; parent: string | null } | null>(10 * 60_000);
+  // one cache per source, never one for their union: when a source fails, what the other returned must not pass for the full list
+  private prAuthorLists = new TtlCache<string[]>(5 * 60_000);
+  private assigneeLists = new TtlCache<string[]>(5 * 60_000);
 
   async accounts(): Promise<GhAccount[]> {
     return this.accountsCache.get('all', async () => {
@@ -196,6 +210,23 @@ export class GhCli implements GitHub {
   async prList(cwd: string, auth: RepoAuth): Promise<PrListItem[]> {
     const repo = await this.prRepo(cwd, auth);
     return JSON.parse(await gh(['pr', 'list', '--repo', repo, '--state', 'open', '--limit', '200', '--json', 'number,url,title,author,isDraft,baseRefName,headRefName,reviews'], { token: auth.token })) as PrListItem[];
+  }
+
+  prAuthors(cwd: string, auth: RepoAuth): Promise<string[]> {
+    return this.prAuthorLists.get(`${cwd}|${auth.user ?? ''}`, async () => {
+      const repo = await this.prRepo(cwd, auth);
+      const prs = JSON.parse(await gh(['pr', 'list', '--repo', repo, '--state', 'all', '--limit', '200', '--json', 'author'], { token: auth.token })) as { author: { login: string } | null }[];
+      return mergeLogins(prs.map((p) => p.author?.login ?? ''));
+    });
+  }
+
+  assignees(cwd: string, auth: RepoAuth): Promise<string[]> {
+    return this.assigneeLists.get(`${cwd}|${auth.user ?? ''}`, async () => {
+      const repo = await this.prRepo(cwd, auth);
+      const out = await gh(['api', '--paginate', `repos/${repo}/assignees?per_page=100`, '-q', '.[] | {login, type}'], { token: auth.token });
+      const users = out.split('\n').filter(Boolean).map((l) => JSON.parse(l) as { login: string; type: string });
+      return mergeLogins(users.filter((u) => u.type !== 'Bot' && !u.login.endsWith('[bot]')).map((u) => u.login));
+    });
   }
 
   async prCreate(o: { cwd: string; head: string; base: string; title: string; body: string; draft: boolean }, auth: RepoAuth): Promise<{ url: string; number: number }> {
