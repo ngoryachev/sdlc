@@ -1,6 +1,6 @@
 import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
-import type { GhAccount, GhRepo, GitHub, MergeMethod, PrComment, PrInfo, RepoAuth, ReviewEventName, ReviewLineComment } from '../../server/src/git/gh.js';
+import type { GhAccount, GhRepo, GitHub, MergeMethod, PrComment, PrInfo, PrListItem, PrReview, RepoAuth, ReviewEventName, ReviewLineComment } from '../../server/src/git/gh.js';
 import { reviewBody } from '../../server/src/git/gh.js';
 import { tmpDir } from '../helpers.js';
 
@@ -17,6 +17,23 @@ export class FakeGitHub implements GitHub {
   reviewDecisions = new Map<number, string>();
   /** Every review posted through `postReview`. */
   reviews: { number: number; event: ReviewEventName; body: string; comments: ReviewLineComment[] }[] = [];
+  /** Reviews as `gh pr list` / `gh pr view` report them per PR: everything posted through `postReview`, plus what a test adds with `addReview`. */
+  submittedReviews = new Map<number, PrReview[]>();
+  private reviewSeq = 0;
+  /** Repositories (the `cwd` of the call) whose `prList` fails, as when gh cannot reach GitHub for one of them. */
+  failPrList = new Set<string>();
+  /** PR numbers whose `prView` fails (GitHub flaking right after the PR was opened). */
+  failPrView = new Set<number>();
+  /** The `cwd` of every `prList` call. */
+  prListCalls: string[] = [];
+  /** Per repository (`cwd`): who `prAuthors` and `assignees` return; without an entry, the authors of `prs` and nobody. */
+  prAuthorLists = new Map<string, string[]>();
+  assigneeLists = new Map<string, string[]>();
+  /** Repositories (`cwd`) whose `prAuthors` / `assignees` fails; each source fails on its own. */
+  failPrAuthors = new Set<string>();
+  failAssignees = new Set<string>();
+  /** Every `prAuthors` / `assignees` call, with the account it was made as. */
+  peopleCalls: { source: 'prAuthors' | 'assignees'; cwd: string; user: string | null }[] = [];
   private next = 1;
   constructor(public bare: string, private opts: { accounts?: GhAccount[]; pushers?: string[] } = {}) {}
 
@@ -30,14 +47,56 @@ export class FakeGitHub implements GitHub {
 
   private has(branch: string) { try { g(this.bare, ['rev-parse', '--verify', '--quiet', `refs/heads/${branch}`]); return true; } catch { return false; } }
   private pr(n: number) { const p = this.prs.get(n); if (!p) throw new Error(`no PR #${n}`); return p; }
+  private headOf(n: number): string | undefined { const p = this.prs.get(n); return p && this.has(p.headRefName) ? g(this.bare, ['rev-parse', `refs/heads/${p.headRefName}`]) : undefined; }
 
   /** Head commit is read from the bare repository, so a push by a test is what "new commits in the PR" means. */
-  async prView(_cwd: string, n: number): Promise<PrInfo> { const p = this.pr(n); return { ...p, headRefOid: this.has(p.headRefName) ? g(this.bare, ['rev-parse', `refs/heads/${p.headRefName}`]) : undefined, reviewDecision: this.reviewDecisions.get(n) }; }
+  async prView(_cwd: string, n: number): Promise<PrInfo> { if (this.failPrView.has(n)) throw new Error(`gh pr view ${n} failed: HTTP 502: Bad Gateway`); const p = this.pr(n); return { ...p, headRefOid: this.headOf(n), reviewDecision: this.reviewDecisions.get(n), reviews: (this.submittedReviews.get(n) ?? []).map((r) => ({ ...r })) }; }
   /** Approve, request changes or drop the review decision of a PR, as a human would on GitHub. */
   setReviewDecision(n: number, decision: 'APPROVED' | 'CHANGES_REQUESTED' | 'REVIEW_REQUIRED' | null): void { if (decision === null) this.reviewDecisions.delete(n); else this.reviewDecisions.set(n, decision); }
   /** Open a PR for a branch that is already on the remote (someone else's pull request, unless `author` says otherwise). */
-  openPr(head: string, base: string, title = head, body = '', author = 'alice'): number { const number = this.next++; this.prs.set(number, { number, url: `https://github.test/test/repo/pull/${number}`, title, body, headRefName: head, baseRefName: base, state: 'OPEN', isDraft: false, author: { login: author } }); return number; }
-  comment(n: number, c: Partial<PrComment> & { body: string }): void { const list = this.feedback.get(n) ?? []; list.push({ id: `comment:${list.length + 1}`, author: 'alice', association: 'COLLABORATOR', url: `https://github.test/c/${list.length + 1}`, createdAt: new Date(Date.now() + list.length).toISOString(), ...c }); this.feedback.set(n, list); }
+  openPr(head: string, base: string, title = head, body = '', author = 'alice', isDraft = false): number { const number = this.next++; this.prs.set(number, { number, url: `https://github.test/test/repo/pull/${number}`, title, body, headRefName: head, baseRefName: base, state: 'OPEN', isDraft, author: { login: author } }); return number; }
+  /**
+   * A review somebody left on the PR; `PENDING` is one that was started and not submitted. It is stamped like GitHub
+   * does: a submission time later than every earlier review's, and the commit the PR head was at (`commit` overrides it).
+   */
+  addReview(n: number, login: string, state = 'COMMENTED', commit?: string): void {
+    const list = this.submittedReviews.get(n) ?? [];
+    const oid = commit ?? this.headOf(n);
+    list.push({ author: { login }, state, submittedAt: new Date(Date.UTC(2026, 0, 1) + ++this.reviewSeq * 1000).toISOString(), commit: oid ? { oid } : null });
+    this.submittedReviews.set(n, list);
+  }
+  /** Dismiss the account's latest approval or change request, as a maintainer does on GitHub: that review turns `DISMISSED`. */
+  dismissReview(n: number, login: string): void {
+    const r = (this.submittedReviews.get(n) ?? []).filter((x) => x.author?.login.toLowerCase() === login.toLowerCase() && ['APPROVED', 'CHANGES_REQUESTED'].includes(x.state)).at(-1);
+    if (!r) throw new Error(`no review by ${login} to dismiss on PR #${n}`);
+    r.state = 'DISMISSED';
+  }
+  /** Open pull requests, as `gh pr list --state open` answers. */
+  async prList(cwd: string): Promise<PrListItem[]> {
+    this.prListCalls.push(cwd);
+    if (this.failPrList.has(cwd)) throw new Error('gh pr list --repo failed: HTTP 502: Bad Gateway');
+    return [...this.prs.values()].filter((p) => p.state === 'OPEN').map((p) => ({ number: p.number, url: p.url, title: p.title, author: p.author ?? null, isDraft: p.isDraft, baseRefName: p.baseRefName, headRefName: p.headRefName, reviews: [...(this.submittedReviews.get(p.number) ?? [])] }));
+  }
+  /** Authors of pull requests in every state, newest first, as `gh pr list --state all` answers. */
+  async prAuthors(cwd: string, auth: RepoAuth): Promise<string[]> {
+    this.peopleCalls.push({ source: 'prAuthors', cwd, user: auth.user });
+    if (this.failPrAuthors.has(cwd)) throw new Error('gh pr list --repo failed: HTTP 502: Bad Gateway');
+    return this.prAuthorLists.get(cwd) ?? [...this.prs.values()].reverse().flatMap((p) => (p.author ? [p.author.login] : []));
+  }
+  async assignees(cwd: string, auth: RepoAuth): Promise<string[]> {
+    this.peopleCalls.push({ source: 'assignees', cwd, user: auth.user });
+    if (this.failAssignees.has(cwd)) throw new Error('gh api --paginate failed: HTTP 403: Forbidden');
+    return this.assigneeLists.get(cwd) ?? [];
+  }
+  private commentSeq = 0;
+  /** Adds a comment (ids stay unique across removals); returns its id. */
+  comment(n: number, c: Partial<PrComment> & { body: string }): string {
+    const list = this.feedback.get(n) ?? []; const k = ++this.commentSeq;
+    const full: PrComment = { id: `comment:${k}`, author: 'alice', association: 'COLLABORATOR', url: `https://github.test/c/${k}`, createdAt: new Date(Date.now() + k).toISOString(), ...c };
+    list.push(full); this.feedback.set(n, list); return full.id;
+  }
+  /** Deletes a comment from a PR, as when its author removes it on GitHub. */
+  removeComment(n: number, id: string): void { this.feedback.set(n, (this.feedback.get(n) ?? []).filter((c) => c.id !== id)); }
   async prCreate(o: { head: string; base: string; title: string; body: string; draft: boolean }, auth?: RepoAuth): Promise<{ url: string; number: number }> {
     if (!this.has(o.head)) throw new Error(`head ${o.head} is not on the remote`);
     if (!this.has(o.base)) throw new Error(`base ${o.base} is not on the remote`);
@@ -77,6 +136,7 @@ export class FakeGitHub implements GitHub {
     const body = reviewBody(o);
     if (!body.trim() && o.event !== 'APPROVE') throw new Error(`HTTP 422: Body is required for a ${o.event} review (https://api.github.com/repos/test/repo/pulls/${o.number}/reviews)`);
     this.reviews.push({ number: o.number, event: o.event, body, comments: o.comments });
+    this.addReview(o.number, auth?.user ?? 'tester', { APPROVE: 'APPROVED', COMMENT: 'COMMENTED', REQUEST_CHANGES: 'CHANGES_REQUESTED' }[o.event]);
     this.calls.push(`review #${o.number} ${o.event} ${o.comments.length} inline`);
   }
   async prFeedback(_cwd: string, n: number): Promise<{ state: string; comments: PrComment[] }> { return { state: this.pr(n).state, comments: [...(this.feedback.get(n) ?? [])] }; }

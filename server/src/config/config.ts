@@ -30,6 +30,42 @@ const RepoFilesSchema = z.array(RepoFileSchema).default([]).superRefine((files, 
   }
 });
 
+/**
+ * A rule "event → condition → action", evaluated on every background tick (see engine/automations.ts).
+ * `on` names the event source and `where` is that source's condition; `do` is the action. One source (`pr_open`:
+ * open pull requests) and one action (start a task with a pipeline) exist; a second source turns this object into a
+ * union discriminated on `on` without changing the format. `name` keys the ledger and therefore never changes.
+ */
+export const AutomationSchema = z.object({
+  name: z.string().trim().min(1),
+  enabled: z.boolean().default(true),
+  on: z.enum(['pr_open']),
+  repos: z.array(z.string().min(1)).min(1),   // `name` of entries in `repos:`
+  where: z.object({
+    authors: z.array(z.string().trim().min(1)).min(1),   // GitHub logins, compared case-insensitively
+    draft: z.boolean().default(false),                   // false: draft pull requests are skipped
+    base: z.array(z.string().trim().min(1)).default([]), // empty: any base branch
+  }),
+  do: z.object({
+    pipeline: z.string().trim().min(1),
+    review_mode: z.enum(['conceptual', 'line']).default('line'),
+    // true: the reviewer's approve_result checkpoint is answered with the form's defaults, with no human involved
+    auto_answer_review: z.boolean().default(false),
+  }),
+  limit: z.object({
+    per_tick: z.number().int().min(1).default(2),   // tasks one rule starts per tick, summed over its repos
+  }).default({ per_tick: 2 }),
+});
+export type Automation = z.infer<typeof AutomationSchema>;
+
+const AutomationsSchema = z.array(AutomationSchema).default([]).superRefine((rules, ctx) => {
+  const seen = new Set<string>();
+  for (const r of rules) {
+    if (seen.has(r.name)) ctx.addIssue({ code: 'custom', message: `automation "${r.name}" is defined twice` });
+    seen.add(r.name);
+  }
+});
+
 export const ConfigSchema = z.object({
   config_version: z.number().int().min(0).default(0),
   data_dir: z.string().default(path.join(SDLC_HOME, 'data')),
@@ -59,6 +95,7 @@ export const ConfigSchema = z.object({
   git_author: z.string().default('SDLC <sdlc@local>'),
   repos: z.array(z.object({ name: z.string(), path: z.string(), gh_user: z.string().optional(), jira_url: z.string().optional(), files: RepoFilesSchema })).default([]),   // gh_user: GitHub account used for this repo; jira_url: Jira base URL (https://company.atlassian.net), turns an issue key into a link; files: see RepoFileSchema
   pr_sync_interval: z.union([z.string().regex(/^\d+(m|h)$/), z.literal('off')]).default('3m'),   // background check of PR state and merged branches
+  automations: AutomationsSchema,   // rules evaluated on that same tick, before the tasks are reconciled
   server: z.object({
     host: z.string().default('127.0.0.1'),
     port: z.number().int().default(7337),
@@ -128,7 +165,26 @@ export function saveConfig(cfg: SdlcConfig, configPath = CONFIG_PATH): void {
   // only what differs from the shipped defaults, so a later change of a default reaches every installation that ever pressed Save
   const kept = prune(full, schemaDefaults() as unknown as Record<string, unknown>);
   // a file from a newer sdlc keeps its version: downgrading it would replay that version's migration on the next upgrade
-  fs.writeFileSync(configPath, YAML.stringify({ config_version: Math.max(CONFIG_VERSION, config_version), ...(kept === DROP ? {} : (kept as Record<string, unknown>)) }));
+  writeAtomic(configPath, YAML.stringify({ config_version: Math.max(CONFIG_VERSION, config_version), ...(kept === DROP ? {} : (kept as Record<string, unknown>)) }));
+}
+
+/**
+ * The whole text goes to a temp file next to the target and is renamed over it, so a crash mid-write leaves the old
+ * config.yaml, never half of the new one. The file keeps its mode (it holds the access token), and a read-only file
+ * is still refused, as an in-place write would have been.
+ */
+function writeAtomic(file: string, text: string): void {
+  const tmp = `${file}.${process.pid}.tmp`;
+  let mode: number | null = null;
+  try { mode = fs.statSync(file).mode & 0o777; } catch { /* no file yet: the default mode */ }
+  // a rename needs only the directory to be writable: without this check a config made read-only on purpose would be replaced
+  if (mode !== null) fs.accessSync(file, fs.constants.W_OK);
+  try {
+    const fd = fs.openSync(tmp, 'w', mode ?? 0o666);
+    try { fs.writeSync(fd, text); fs.fsyncSync(fd); } finally { fs.closeSync(fd); }
+    if (mode !== null) fs.chmodSync(tmp, mode);   // the umask may have narrowed the mode given to open()
+    fs.renameSync(tmp, file);
+  } catch (e) { fs.rmSync(tmp, { force: true }); throw e; }
 }
 
 const fromEnv = (name: string, value: string | undefined, onDisk: string | undefined) => (value !== undefined && value === process.env[name] ? onDisk : value);

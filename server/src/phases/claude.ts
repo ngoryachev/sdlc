@@ -14,6 +14,7 @@ import { nowIso } from '../store/ids.js';
 import type { PhaseContext, PhaseExecutor, PhaseOutcome } from './executor.js';
 import { catchUpTaskBranch } from './catchup.js';
 import { repoFileEnvFor } from './file-env.js';
+import { repoFilesPrompt } from '../config/repo-files.js';
 
 export class ClaudePhaseExecutor implements PhaseExecutor<ClaudePhaseSpec> {
   async run(phase: ClaudePhaseSpec, pr: PhaseRun, ctx: PhaseContext): Promise<PhaseOutcome> {
@@ -40,7 +41,8 @@ export class ClaudePhaseExecutor implements PhaseExecutor<ClaudePhaseSpec> {
     const basePrompt = renderTemplate(fs.readFileSync(resolvePipelineFile(loaded, promptFile), 'utf8'), ctx.tpl);
     const common = fs.readFileSync(resolvePipelineFile(loaded, 'prompts/system/common.md'), 'utf8');
     const extra = phase.system_append ? renderTemplate(fs.readFileSync(resolvePipelineFile(loaded, phase.system_append), 'utf8'), ctx.tpl) : '';
-    const systemAppend = [common, extra].filter(Boolean).join('\n\n');
+    const files = repoFilesPrompt(config, task.repoPath);
+    const systemAppend = [common, files, extra].filter(Boolean).join('\n\n');
 
     // session resolution
     let resume: string | undefined;
@@ -116,6 +118,12 @@ export class ClaudePhaseExecutor implements PhaseExecutor<ClaudePhaseSpec> {
     pr.numTurns = result.num_turns;
     pr.resultSubtype = result.subtype;
     pr.endedAt = nowIso();
+    // An API error (an unsupported model, a bad request) arrives as a "success" result whose text is the error message:
+    // the turn ended normally from the SDK's point of view. Taken at face value the phase would pass having done nothing.
+    if (result.subtype === 'success' && (result.is_error || (result as { terminal_reason?: string }).terminal_reason === 'api_error')) {
+      pr.error = result.result?.trim() || 'the API returned an error';
+      return { kind: 'failed', error: pr.error };
+    }
     if (result.subtype === 'success') {
       pr.resultText = result.result;
       pr.structuredOutput = normalizeVerdict(normalizeStrings(result.structured_output ?? null));

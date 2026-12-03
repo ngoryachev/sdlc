@@ -8,6 +8,7 @@ import { requestNotifyPermission } from '../lib/notify.js';
 import { Markdown } from '../components/Markdown.js';
 import { DiffView } from '../components/DiffView.js';
 import { Tabs, ago } from '../components/Common.js';
+import { PrLink, prLabel } from '../components/PrLink.js';
 
 export function HilQueue() {
   const open = useStore((s) => s.hil);
@@ -27,7 +28,7 @@ export function HilQueue() {
       {list.length === 0 && <div className="muted">nothing waiting for you 🎉</div>}
       {list.map((h) => (
         <a key={h.id} href={`/hil/${h.id}`} className="list-item" onClick={(e) => { e.preventDefault(); nav(`/hil/${h.id}`); }}>
-          <div className="row"><span className="kind">{h.kind}</span><span className="grow" style={{ fontWeight: 600 }}>{h.task.title}</span><span className="small muted">{ago(h.createdAt)} ago{h.status !== 'open' ? ` · ${h.status}${h.response ? ` (${h.response.decision} via ${h.answeredVia})` : ''}` : ''}</span></div>
+          <div className="row"><span className="kind">{h.kind}</span><span className="grow" style={{ fontWeight: 600 }}>{h.task.title}</span>{h.task.prUrl && <span className="small muted">{prLabel(h.task.prNumber, h.task.prAuthor)}</span>}<span className="small muted">{ago(h.createdAt)} ago{h.status !== 'open' ? ` · ${h.status}${h.response ? ` (${h.response.decision} via ${h.answeredVia})` : ''}` : ''}</span></div>
           <div className="small muted">{h.summary}</div>
         </a>
       ))}
@@ -170,7 +171,7 @@ export function HilPage() {
   const p = h.payload;
   return (
     <div className="card hil-card" key={h.id}>
-      <div className="row"><span className="kind">{h.kind}</span><h2 className="grow hil-title" style={{ margin: 0 }}><Link href={`/tasks/${h.taskId}`}>{h.task.title}</Link></h2>{h.task.jiraUrl && <a className="small" href={h.task.jiraUrl} target="_blank" rel="noreferrer">🧩 Jira</a>}{h.task.branchUrl && <a className="small" href={h.task.branchUrl} target="_blank" rel="noreferrer">🌿 branch</a>}<span className="small muted">{ago(h.createdAt)} ago</span></div>
+      <div className="row"><span className="kind">{h.kind}</span><h2 className="grow hil-title" style={{ margin: 0 }}><Link href={`/tasks/${h.taskId}`}>{h.task.title}</Link></h2>{h.task.jiraUrl && <a className="small" href={h.task.jiraUrl} target="_blank" rel="noreferrer">🧩 Jira</a>}{h.task.branchUrl && <a className="small" href={h.task.branchUrl} target="_blank" rel="noreferrer">🌿 branch</a>}{h.task.prUrl && <span className="small"><PrLink url={h.task.prUrl} number={h.task.prNumber} author={h.task.prAuthor} /></span>}<span className="small muted">{ago(h.createdAt)} ago</span></div>
       <div className="muted" style={{ marginBottom: 10 }}>{t(h.summary)}</div>
       <div className="row small" style={{ marginBottom: 10, gap: 6, flexWrap: 'wrap' }}>
         <select style={{ width: 'auto' }} value={readingLang} disabled={translating} onChange={(e) => setReadingLang(e.target.value as TranslateLang)}>{TRANSLATE_LANGS.map((l) => <option key={l} value={l}>{TRANSLATE_LANG_NAMES[l]}</option>)}</select>

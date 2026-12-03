@@ -22,7 +22,7 @@ describe('the task URLs on the HTTP responses', () => {
   const setup = async (o: { jiraUrl?: string } = {}) => {
     const dir = tmpDir('sdlc-task-links-');
     const repo = makeRepo(dir, { 'a.txt': 'x\n' });
-    sh(repo, ['remote', 'add', 'origin', 'https://github.com/me/shop.git']);   // nothing is pushed; this is only where repoSlug comes from
+    sh(repo, ['remote', 'add', 'origin', 'https://github.com/me/shop.git']);   // where repoSlug comes from; the engine does try to reach it, and vitest.config.ts forbids git the network
     const app = testApp(dir, runner(), { repos: [{ name: 'shop', path: repo, gh_user: 'tester', ...(o.jiraUrl ? { jira_url: o.jiraUrl } : {}) }] }, new FakeGitHub(repo));
     const task = await app.engine.createTask({ prompt: 'ABC-123 add a flag', repoPath: repo, pipeline: 'quick', baseRemote: null });
     await app.engine.advance(task.id);
@@ -55,6 +55,6 @@ describe('the task URLs on the HTTP responses', () => {
     const store = Object.assign(Object.create(Object.getPrototypeOf(app.store) as object), app.store, { getTask: () => null }) as typeof app.store;
     const gone = new Hono().route('/api', hilRoutes({ ...app, store }));
     expect((await (await gone.request(`/api/hil/${hil.id}`)).json() as { task: unknown }).task)
-      .toEqual({ id: hil.taskId, title: hil.taskId, status: 'unknown', jiraUrl: null, branchUrl: null });
+      .toEqual({ id: hil.taskId, title: hil.taskId, status: 'unknown', jiraUrl: null, branchUrl: null, prUrl: null, prNumber: null, prAuthor: null });
   });
 });

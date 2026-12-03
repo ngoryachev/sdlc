@@ -3,6 +3,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { promisify } from 'node:util';
+import type { OwnReview } from '@sdlc/shared';
 import { git, netEnv } from './git.js';
 
 const execFileP = promisify(execFile);
@@ -13,7 +14,14 @@ export interface GhAccount { login: string; active: boolean }
 export interface GhRepo { slug: string; description: string; isFork: boolean; isPrivate: boolean; pushedAt: string | null; defaultBranch: string; canPush: boolean }
 /** `reviewDecision` is GitHub's verdict over the whole PR: `APPROVED`, `CHANGES_REQUESTED`, `REVIEW_REQUIRED`, or empty when no review happened. */
 /** `author`: the GitHub account that opened the PR; GitHub refuses an approval from that same account (422). */
-export interface PrInfo { number: number; url: string; title: string; body: string; headRefName: string; baseRefName: string; state: string; isDraft: boolean; headRefOid?: string; reviewDecision?: string; author?: { login: string } }
+/** `reviews`: every review on the PR, including the viewer's own `PENDING` one; absent when the source did not ask for them. */
+export interface PrInfo { number: number; url: string; title: string; body: string; headRefName: string; baseRefName: string; state: string; isDraft: boolean; headRefOid?: string; reviewDecision?: string; author?: { login: string }; reviews?: PrReview[] }
+/** One review as `gh pr view --json reviews` reports it. `commit` is the PR head the review was submitted on (null once that commit is gone). */
+export interface PrReview { author: { login: string } | null; state: string; submittedAt?: string | null; commit?: { oid: string } | null }
+/** What one account's reviews add up to: the verdict to show, the commit it was given on, and why there is none (`dropped`). */
+export interface OwnReviewVerdict { state: OwnReview | null; sha: string | null; dropped: 'stale' | 'dismissed' | 'none' | null }
+/** One open pull request as `gh pr list` reports it; `reviews` are the submitted (and the viewer's pending) reviews. */
+export interface PrListItem { number: number; url: string; title: string; author: { login: string } | null; isDraft: boolean; baseRefName: string; headRefName: string; reviews: { author: { login: string } | null; state: string }[] }
 export interface PrComment { id: string; author: string; body: string; path?: string; line?: number; url: string; reviewState?: string; createdAt: string; association?: string }
 export type MergeMethod = 'merge' | 'squash' | 'rebase';
 export type ReviewEventName = 'COMMENT' | 'APPROVE' | 'REQUEST_CHANGES';
@@ -31,6 +39,12 @@ export interface GitHub {
   repoBranches(slug: string, auth: RepoAuth): Promise<string[]>;
   clone(slug: string, dest: string, auth: RepoAuth): Promise<void>;
   prView(cwd: string, number: number, auth: RepoAuth): Promise<PrInfo>;
+  /** Open pull requests of the repository (the newest 200). */
+  prList(cwd: string, auth: RepoAuth): Promise<PrListItem[]>;
+  /** Logins that opened the newest 200 pull requests of any state, newest first, spelled the way `prList` spells them (a bot is `app/<name>`). */
+  prAuthors(cwd: string, auth: RepoAuth): Promise<string[]>;
+  /** People who can be assigned in the repository (those with access to it). Bots are left out: REST spells them `<name>[bot]`, which `prList` never does. */
+  assignees(cwd: string, auth: RepoAuth): Promise<string[]>;
   prCreate(o: { cwd: string; head: string; base: string; title: string; body: string; draft: boolean }, auth: RepoAuth): Promise<{ url: string; number: number }>;
   prMerge(cwd: string, number: number, method: MergeMethod, auth: RepoAuth): Promise<void>;
   prEditBase(cwd: string, number: number, base: string, auth: RepoAuth): Promise<void>;
@@ -50,6 +64,35 @@ export function reviewBody(o: { event: ReviewEventName; body: string; comments: 
   if (o.event === 'REQUEST_CHANGES') return 'Changes requested, see the comments.';
   if (o.event === 'COMMENT' && o.comments.length) return 'See the comments.';
   return o.body;
+}
+
+/** Union of login lists without duplicates; logins are compared ignoring case and the first spelling wins. */
+export function mergeLogins(...lists: string[][]): string[] {
+  const seen = new Map<string, string>();
+  for (const login of lists.flat()) if (login && !seen.has(login.toLowerCase())) seen.set(login.toLowerCase(), login);
+  return [...seen.values()];
+}
+
+/**
+ * The verdict of one account on a pull request, the way GitHub itself counts it: the account's latest `APPROVED`,
+ * `CHANGES_REQUESTED` or `DISMISSED` review decides, and a `COMMENTED` one (a plain comment review, a reply in a
+ * review thread) counts only when the account has none of those. `PENDING` reviews were never submitted and are ignored.
+ * An approval is valid for the commit it was given on: on any other head it is `stale` and not shown.
+ * Returns null when it cannot tell: the deciding review is an approval and the PR head is unknown.
+ */
+export function ownReviewOf(reviews: PrReview[], login: string, headOid: string | undefined): OwnReviewVerdict | null {
+  const me = login.toLowerCase();
+  const at = (r: PrReview) => Date.parse(r.submittedAt ?? '') || 0;
+  // a stable sort: reviews with the same (or no) time keep the order GitHub listed them in, which is chronological
+  const mine = reviews.filter((r) => r.author?.login?.toLowerCase() === me && r.state !== 'PENDING').sort((a, b) => at(a) - at(b));
+  const last = (states: string[]) => mine.filter((r) => states.includes(r.state)).at(-1);
+  const r = last(['APPROVED', 'CHANGES_REQUESTED', 'DISMISSED']) ?? last(['COMMENTED']);
+  if (!r) return { state: null, sha: null, dropped: 'none' };
+  if (r.state === 'DISMISSED') return { state: null, sha: null, dropped: 'dismissed' };
+  const sha = r.commit?.oid ?? null;
+  if (r.state !== 'APPROVED') return { state: r.state as OwnReview, sha, dropped: null };
+  if (!headOid) return null;
+  return sha === headOid ? { state: 'APPROVED', sha, dropped: null } : { state: null, sha: null, dropped: 'stale' };
 }
 
 function ghEnv(token: string | null | undefined, clearTokens = false): NodeJS.ProcessEnv {
@@ -96,6 +139,9 @@ export class GhCli implements GitHub {
   private accountsCache = new TtlCache<GhAccount[]>(60_000);
   private repos = new TtlCache<GhRepo[]>(5 * 60_000);
   private infos = new TtlCache<{ slug: string; parent: string | null } | null>(10 * 60_000);
+  // one cache per source, never one for their union: when a source fails, what the other returned must not pass for the full list
+  private prAuthorLists = new TtlCache<string[]>(5 * 60_000);
+  private assigneeLists = new TtlCache<string[]>(5 * 60_000);
 
   async accounts(): Promise<GhAccount[]> {
     return this.accountsCache.get('all', async () => {
@@ -158,7 +204,29 @@ export class GhCli implements GitHub {
 
   async prView(cwd: string, number: number, auth: RepoAuth): Promise<PrInfo> {
     const repo = await this.prRepo(cwd, auth);
-    return JSON.parse(await gh(['pr', 'view', String(number), '--repo', repo, '--json', 'number,url,title,body,headRefName,baseRefName,state,isDraft,headRefOid,reviewDecision,author'], { token: auth.token })) as PrInfo;
+    return JSON.parse(await gh(['pr', 'view', String(number), '--repo', repo, '--json', 'number,url,title,body,headRefName,baseRefName,state,isDraft,headRefOid,reviewDecision,author,reviews'], { token: auth.token })) as PrInfo;
+  }
+
+  async prList(cwd: string, auth: RepoAuth): Promise<PrListItem[]> {
+    const repo = await this.prRepo(cwd, auth);
+    return JSON.parse(await gh(['pr', 'list', '--repo', repo, '--state', 'open', '--limit', '200', '--json', 'number,url,title,author,isDraft,baseRefName,headRefName,reviews'], { token: auth.token })) as PrListItem[];
+  }
+
+  prAuthors(cwd: string, auth: RepoAuth): Promise<string[]> {
+    return this.prAuthorLists.get(`${cwd}|${auth.user ?? ''}`, async () => {
+      const repo = await this.prRepo(cwd, auth);
+      const prs = JSON.parse(await gh(['pr', 'list', '--repo', repo, '--state', 'all', '--limit', '200', '--json', 'author'], { token: auth.token })) as { author: { login: string } | null }[];
+      return mergeLogins(prs.map((p) => p.author?.login ?? ''));
+    });
+  }
+
+  assignees(cwd: string, auth: RepoAuth): Promise<string[]> {
+    return this.assigneeLists.get(`${cwd}|${auth.user ?? ''}`, async () => {
+      const repo = await this.prRepo(cwd, auth);
+      const out = await gh(['api', '--paginate', `repos/${repo}/assignees?per_page=100`, '-q', '.[] | {login, type}'], { token: auth.token });
+      const users = out.split('\n').filter(Boolean).map((l) => JSON.parse(l) as { login: string; type: string });
+      return mergeLogins(users.filter((u) => u.type !== 'Bot' && !u.login.endsWith('[bot]')).map((u) => u.login));
+    });
   }
 
   async prCreate(o: { cwd: string; head: string; base: string; title: string; body: string; draft: boolean }, auth: RepoAuth): Promise<{ url: string; number: number }> {

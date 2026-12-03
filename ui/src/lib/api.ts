@@ -11,10 +11,10 @@ async function req<T>(method: string, path: string, body?: unknown): Promise<T> 
 const text = async (path: string) => { const r = await fetch(`/api${path}`); if (!r.ok) throw new ApiError(r.status, r.statusText, null); return r.text(); };
 
 export type TaskRow = Task & { openHil: number; currentPhase: string | null };
-export type HilRow = HilRequest & { task: { id: string; title: string; status: string; jiraUrl: string | null; branchUrl: string | null } };
+export type HilRow = HilRequest & { task: { id: string; title: string; status: string; jiraUrl: string | null; branchUrl: string | null; prUrl: string | null; prNumber: number | null; prAuthor: string | null } };
 export interface BaseChainItem { branch: string; taskId?: string; title?: string; status?: string }
-export interface TaskChild { id: string; title: string; status: string; branch: string; prUrl: string | null; prNumber: number | null }
-export interface TaskDetail { task: Task; run: PipelineRun | null; segment: { from: string; to: string } | null; role: TaskRole | null; phaseRuns: PhaseRun[]; openHil: HilRequest[]; worktreeExists: boolean; baseChain: BaseChainItem[]; children: TaskChild[]; jiraUrl: string | null; branchUrl: string | null }
+export interface TaskChild { id: string; title: string; status: string; branch: string; prUrl: string | null; prNumber: number | null; prAuthor: string | null }
+export interface TaskDetail { task: Task; run: PipelineRun | null; segment: { from: string; to: string } | null; role: TaskRole | null; phaseRuns: PhaseRun[]; openHil: HilRequest[]; worktreeExists: boolean; baseChain: BaseChainItem[]; children: TaskChild[]; jiraUrl: string | null; branchUrl: string | null; /** Name of the automation rule that started this task, if one did. */ automation: string | null }
 export interface GhAccount { login: string; active: boolean }
 export interface RepoSettings { name: string; path: string; ghUser: string | null; jiraUrl: string | null }
 export interface RegisteredRepo { name: string; path: string; ghUser: string | null; exists: boolean }
@@ -25,6 +25,12 @@ export interface SyncResult { checked: number; changes: { taskId: string; title:
 export interface ModelsConfig { default?: string; effort?: EffortLevel; phases: Record<string, { model?: string; effort?: EffortLevel }> }
 export interface Config { publicUrl: string; repos: { name: string; path: string; ghUser: string | null; jiraUrl: string | null; files: RepoFileMeta[] }[]; reposDir: string; prSyncInterval: string; defaultPipeline: string; maxParallelTasks: number; maxLoops: number; recheckScope: 'delta' | 'full'; prFeedbackFrom: 'collaborators' | 'anyone'; taskBudgetUsd: number | 'off'; limits: { phases: 'pipeline' | 'off' }; mergeMethod: 'merge' | 'squash' | 'rebase'; cleanup: string; models: ModelsConfig; telegram: { enabled: boolean; configured: boolean; chatId: string | null } }
 export type ConfigPatch = Partial<Pick<Config, 'limits' | 'mergeMethod' | 'cleanup' | 'models'>> & { default_pipeline?: string; max_parallel_tasks?: number; task_budget_usd?: number | 'off'; merge_method?: string };
+/** An automation rule, in the config format: open pull requests by `where.authors` in `repos` get a task with `do.pipeline`. */
+export interface Automation { name: string; enabled: boolean; on: 'pr_open'; repos: string[]; where: { authors: string[]; draft: boolean; base: string[] }; do: { pipeline: string; review_mode: 'conceptual' | 'line'; auto_answer_review: boolean }; limit: { per_tick: number } }
+/** `ledgerCount`: how many tasks the rule has started so far. */
+export type AutomationRow = Automation & { ledgerCount: number };
+/** One firing of a rule; `task` is null when the task no longer exists. */
+export interface LedgerEntry { eventKey: string; taskId: string; createdAt: string; task: { title: string; status: string } | null }
 export interface ModelChoice { value: string; displayName: string; description?: string }
 export interface PipelineInfo { name: string; description?: string; segment?: { from?: string; to?: string }; needsPr?: boolean; phases: { name: string; type: string; hil?: string }[] }
 
@@ -44,6 +50,12 @@ export const api = {
   githubBranches: (slug: string, account: string | null) => req<{ branches: { remote: string | null; branch: string }[] }>('GET', `/repos/github/branches?slug=${encodeURIComponent(slug)}${account ? `&account=${encodeURIComponent(account)}` : ''}`),
   taskModels: (id: string, modelOverrides: ModelOverrides | null) => req<Task>('PUT', `/tasks/${id}/models`, { modelOverrides }),
   pipelines: () => req<{ pipelines: PipelineInfo[] }>('GET', '/pipelines'),
+  automations: () => req<{ automations: AutomationRow[] }>('GET', '/automations'),
+  createAutomation: (rule: Automation) => req<AutomationRow>('POST', '/automations', rule),
+  /** Replaces every field but the name (the ledger is keyed by it); also what the on/off toggle sends. */
+  updateAutomation: (name: string, rule: Omit<Automation, 'name'>) => req<AutomationRow>('PUT', `/automations/${encodeURIComponent(name)}`, rule),
+  deleteAutomation: (name: string) => req<{ ok: boolean }>('DELETE', `/automations/${encodeURIComponent(name)}`),
+  automationLedger: (name: string) => req<{ entries: LedgerEntry[] }>('GET', `/automations/${encodeURIComponent(name)}/ledger`),
   tasks: (status?: string) => req<{ tasks: TaskRow[] }>('GET', `/tasks${status ? `?status=${status}` : ''}`),
   task: (id: string) => req<TaskDetail>('GET', `/tasks/${id}`),
   createTask: (b: { prompt?: string; repoPath: string; pipeline?: string; baseRemote?: string | null; baseBranch?: string; reviewMode?: string; approveOnClean?: boolean; branch?: string; prNumber?: number; startAt?: string; stopAfter?: string; modelOverrides?: ModelOverrides | null }) => req<Task>('POST', '/tasks', b),
@@ -64,6 +76,8 @@ export const api = {
   repos: () => req<{ repos: RegisteredRepo[] }>('GET', '/repos'),
   githubRepos: (account?: string, fresh = false) => req<{ account: string | null; repos: GhRepoRow[] }>('GET', `/repos/github?${new URLSearchParams({ ...(account ? { account } : {}), ...(fresh ? { fresh: '1' } : {}) })}`),
   addRepo: (b: { path?: string; slug?: string; gh_user?: string | null }) => req<{ name: string; path: string; ghUser: string | null }>('POST', '/repos', { ...b, gh_user: b.gh_user ?? undefined }),
+  /** Logins to suggest as pull request authors; non-empty `errors` means that GitHub did not answer everything and the list may be incomplete. */
+  repoAuthors: (name: string) => req<{ authors: string[]; errors: string[] }>('GET', `/repos/${encodeURIComponent(name)}/authors`),
   repoFiles: (name: string) => req<{ files: RepoFileMeta[] }>('GET', `/repos/${encodeURIComponent(name)}/files`),
   /** multipart, so it bypasses req(): the file is sent as it is, and only its path ever comes back. */
   uploadRepoFile: async (name: string, env: string, file: File) => {

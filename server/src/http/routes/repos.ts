@@ -6,7 +6,7 @@ import type { App } from '../../app.js';
 import { HttpError } from '../../engine/engine.js';
 import { MAX_REPO_FILE_BYTES, envNameError, removeRepoFile, repoFileList, repoFilePath, saveRepoFile } from '../../config/repo-files.js';
 import { defaultBase, git, listBranches, netEnv, remotes, repoToplevel, slugFromRemote } from '../../git/git.js';
-import { ghAvailable } from '../../git/gh.js';
+import { ghAvailable, mergeLogins } from '../../git/gh.js';
 
 export function reposRoutes(app: App) {
   const r = new Hono();
@@ -86,6 +86,24 @@ export function reposRoutes(app: App) {
     return c.json({ branches: await listBranches(repo.path), default: await defaultBase(repo.path) });
   });
   r.get('/repos/:id/pr-target', async (c) => { const repo = byId(c.req.param('id')); return c.json(await app.github.repoInfo(repo.path, await app.accounts.forRepo(repo.path))); });
+
+  /**
+   * Logins to suggest as pull request authors of a repository: who opened its recent pull requests, then who has access
+   * to it. Only a hint for a form, so GitHub failing is not an error of the request: what could be read is returned, and
+   * `errors` says that the list may be incomplete.
+   */
+  r.get('/repos/:id/authors', async (c) => {
+    const repo = byId(c.req.param('id'));
+    const message = (e: unknown) => (e instanceof Error ? e.message : String(e));
+    try {
+      const auth = await app.accounts.forRepo(repo.path);
+      const sources = await Promise.allSettled([app.github.prAuthors(repo.path, auth), app.github.assignees(repo.path, auth)]);
+      return c.json({
+        authors: mergeLogins(...sources.map((s) => (s.status === 'fulfilled' ? s.value : []))),
+        errors: sources.flatMap((s) => (s.status === 'rejected' ? [message(s.reason)] : [])),
+      });
+    } catch (e) { return c.json({ authors: [], errors: [message(e)] }); }
+  });
 
   // ---------------------------------------------------------------- per-repository files (phase env variables)
   // Metadata only, here and everywhere else: the contents of these files (keystores, service-account JSON, .env
