@@ -28,6 +28,6 @@ export function hilRoutes(app: App) {
 
 function taskRef(app: App, id: string) {
   const t = app.store.getTask(id);
-  if (!t) return { id, title: id, status: 'unknown', jiraUrl: null, branchUrl: null };
-  return { id: t.id, title: t.title, status: t.status, ...taskLinks(app, t) };
+  if (!t) return { id, title: id, status: 'unknown', jiraUrl: null, branchUrl: null, prUrl: null, prNumber: null, prAuthor: null };
+  return { id: t.id, title: t.title, status: t.status, ...taskLinks(app, t), prUrl: t.prUrl, prNumber: t.prNumber, prAuthor: t.prAuthor ?? null };
 }

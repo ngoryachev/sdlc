@@ -36,15 +36,23 @@ export class TelegramNotifier implements Notifier {
     if (positive) row.push({ text: `✅ ${positive}${noAnswers && positive === 'approve' ? ' (no answers)' : ''}`, callback_data: `h:${req.id}:${positive}` });
     if (req.allowedDecisions.includes('skip')) row.push({ text: '⏭ skip', callback_data: `h:${req.id}:skip` });
     if (negative) row.push({ text: `✖ ${negative}`, callback_data: `h:${req.id}:${negative}` });
-    const withToken = this.o.token ? (link.includes('?') ? `${link}&t=${this.o.token}` : `${link}?t=${this.o.token}`) : link;
-    const r = await this.api<{ message_id: number }>('sendMessage', { chat_id: this.o.chatId, text, parse_mode: 'HTML', reply_markup: { inline_keyboard: [row, [{ text: '🔗 Open', url: withToken }, ...this.linkButtons(task)]] } });
+    const r = await this.api<{ message_id: number }>('sendMessage', { chat_id: this.o.chatId, text, parse_mode: 'HTML', reply_markup: { inline_keyboard: [row, [{ text: '🔗 Open', url: this.withToken(link) }, ...this.linkButtons(task)]] } });
     this.app.store.setNotificationRef(req.id, this.name, String(r.message_id));
   }
 
-  async onHilAnswered(req: HilRequest, task: Task) {
+  async onHilAnswered(req: HilRequest, task: Task, link?: string) {
     if (!this.o.chatId) return;
     const ref = this.app.store.getNotificationRef(req.id, this.name);
-    if (!ref) return;
+    if (!ref) {
+      // a review checkpoint answered for an automation rule had no card: say once what was posted, with nothing left
+      // to decide (no callback buttons); the plain auto-approve of a clean review stays silent, as it always was
+      if (req.answeredVia === 'auto' && req.kind === 'approve_result' && task.autoAnswerReview) {
+        const text = `<b>[${esc(req.kind)}]</b> ${esc(task.title)}\n<i>${esc(req.summary)}</i>`;
+        const buttons = [...(link ? [{ text: '🔗 Open', url: this.withToken(link) }] : []), ...this.linkButtons(task)];
+        await this.api('sendMessage', { chat_id: this.o.chatId, text, parse_mode: 'HTML', ...(buttons.length ? { reply_markup: { inline_keyboard: [buttons] } } : {}) });
+      }
+      return;
+    }
     const status = req.status === 'answered' ? `${req.response?.decision} via ${req.answeredVia}` : req.status;
     await this.api('editMessageText', { chat_id: this.o.chatId, message_id: Number(ref), parse_mode: 'HTML', text: `<b>[${esc(req.kind)}]</b> ${esc(task.title)}\n<i>${esc(req.summary)}</i>\n\n<b>→ ${esc(status)}</b>` }).catch(() => {});
   }
@@ -54,6 +62,10 @@ export class TelegramNotifier implements Notifier {
     const { icon, text } = to === 'pr_open' ? this.prOpenLine(task)
       : { icon: to === 'succeeded' || to === 'merged' ? '🎉' : to === 'failed' ? '💥' : to === 'aborted' || to === 'closed' ? '🛑' : '⏸', text: to };
     await this.api('sendMessage', { chat_id: this.o.chatId, parse_mode: 'HTML', text: `${icon} <b>${esc(task.title)}</b> → ${text}${task.prUrl ? `\n${task.prUrl}` : ''}`, reply_markup: { inline_keyboard: [[{ text: '🔗 Open', url: this.o.token ? `${link}?t=${this.o.token}` : link }, ...this.linkButtons(task)]] } });
+  }
+
+  private withToken(link: string): string {
+    return this.o.token ? (link.includes('?') ? `${link}&t=${this.o.token}` : `${link}?t=${this.o.token}`) : link;
   }
 
   /**

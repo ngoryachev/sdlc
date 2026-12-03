@@ -32,8 +32,8 @@ const blankTask = (id: string): Task => ({
   id, title: 'x', initialPrompt: 'p', refinedPrompt: null, repoPath: '/r', repoSlug: null,
   baseRemote: 'origin', baseBranch: 'main', branch: `sdlc/${id}`, worktreePath: '/w', pipelineName: 'auto',
   reviewMode: 'conceptual', postReview: false, status: 'created', totalCostUsd: 0, prUrl: null,
-  prNumber: null, prFeedbackCursor: null, prHeadSha: null, reviewDecision: null, reviewDecisionSha: null,
-  modelOverrides: null, jiraKey: null, approveOnClean: true, createdAt: '', updatedAt: '',
+  prNumber: null, prFeedbackCursor: null, prHeadSha: null, reviewDecision: null, reviewDecisionSha: null, ownReview: null, ownReviewSha: null,
+  modelOverrides: null, jiraKey: null, approveOnClean: true, autoAnswerReview: false, prAuthor: null, prFeedbackSeen: [], createdAt: '', updatedAt: '',
 });
 
 describe('openDb schema_version bookkeeping', () => {
@@ -108,7 +108,7 @@ describe('openDb schema_version bookkeeping', () => {
     const db = openDb(file);
     try {
       // `insertTask` is positional, so each new column has to come last, in the order the migrations added them
-      expect(columns(file, 'tasks').slice(-2)).toEqual(['jira_key', 'approve_on_clean']);
+      expect(columns(file, 'tasks').slice(-7)).toEqual(['jira_key', 'approve_on_clean', 'pr_author', 'pr_feedback_seen', 'auto_answer_review', 'own_review', 'own_review_sha']);
       const store = new Store(db);
       const now = new Date().toISOString();
       store.insertTask({ ...blankTask('t_j'), jiraKey: 'ABC-1', createdAt: now, updatedAt: now });
@@ -186,7 +186,7 @@ describe('openDb schema_version bookkeeping, further cases', () => {
         id: 't_1', title: 'x', initialPrompt: 'p', refinedPrompt: null, repoPath: '/r', repoSlug: null,
         baseRemote: 'origin', baseBranch: 'main', branch: 'sdlc/t_1', worktreePath: '/w', pipelineName: 'auto',
         reviewMode: 'conceptual', postReview: false, status: 'created', totalCostUsd: 0, prUrl: null,
-        prNumber: null, prFeedbackCursor: null, prHeadSha: null, reviewDecision: null, reviewDecisionSha: null, modelOverrides: null, jiraKey: null, approveOnClean: true,
+        prNumber: null, prFeedbackCursor: null, prHeadSha: null, reviewDecision: null, reviewDecisionSha: null, ownReview: null, ownReviewSha: null, modelOverrides: null, jiraKey: null, approveOnClean: true, autoAnswerReview: false, prAuthor: null, prFeedbackSeen: [],
         createdAt: now, updatedAt: now,
       });
       // Columns added by the later migrations must be writable, not just present.
@@ -196,16 +196,20 @@ describe('openDb schema_version bookkeeping, further cases', () => {
       t.reviewDecision = 'APPROVED'; t.reviewDecisionSha = 'cafe';
       t.jiraKey = 'ABC-1';
       t.approveOnClean = false;
+      t.prAuthor = 'alice';
+      t.prFeedbackSeen = ['review:1', 'comment:2'];
+      t.autoAnswerReview = true;
       store.updateTask(t);
       expect(store.getTask('t_1')!.prHeadSha).toBe('deadbeef');
-      expect(store.getTask('t_1')).toMatchObject({ reviewDecision: 'APPROVED', reviewDecisionSha: 'cafe', jiraKey: 'ABC-1', approveOnClean: false });
+      expect(store.getTask('t_1')).toMatchObject({ reviewDecision: 'APPROVED', reviewDecisionSha: 'cafe', jiraKey: 'ABC-1', approveOnClean: false, autoAnswerReview: true, prAuthor: 'alice', prFeedbackSeen: ['review:1', 'comment:2'] });
       expect(store.getTask('t_1')!.modelOverrides).toEqual({ implement: { model: 'opus' } });
     } finally { db.close(); }
   });
 
-  it('a task written before the last migration keeps approving a clean review', () => {
+  it('a task written before the approve_on_clean migration keeps approving a clean review', () => {
     const file = dbFile('sdlc-db-backfill-');
-    handBuiltDb(file, MIGRATIONS.length - 1, [MIGRATIONS.length - 1]);
+    const at = MIGRATIONS.findIndex((m) => m.includes('approve_on_clean'));   // found by content: later migrations are appended after it
+    handBuiltDb(file, at, [at]);
     expect(columns(file, 'tasks')).not.toContain('approve_on_clean');
     const now = new Date().toISOString();
     read(file, (db) => db.prepare('INSERT INTO tasks (id,title,initial_prompt,repo_path,base_branch,branch,worktree_path,pipeline_name,status,created_at,updated_at) VALUES (?,?,?,?,?,?,?,?,?,?,?)')
@@ -216,6 +220,152 @@ describe('openDb schema_version bookkeeping, further cases', () => {
       // the new column is backfilled with DEFAULT 1, so an existing task is not silently switched off
       expect(new Store(db).getTask('t_old')!.approveOnClean).toBe(true);
     } finally { db.close(); }
+  });
+
+  it('a task written before the pr_author migration loads with no author, and the column is added last', () => {
+    const file = dbFile('sdlc-db-pr-author-');
+    const at = MIGRATIONS.findIndex((m) => m.includes('pr_author'));   // found by content: later migrations are appended after it
+    expect(at).toBeGreaterThan(0);
+    handBuiltDb(file, at, [at]);
+    expect(columns(file, 'tasks')).not.toContain('pr_author');
+    const now = new Date().toISOString();
+    read(file, (db) => db.prepare('INSERT INTO tasks (id,title,initial_prompt,repo_path,base_branch,branch,worktree_path,pipeline_name,status,pr_url,pr_number,created_at,updated_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)')
+      .run('t_old', 'x', 'p', '/r', 'main', 'feature', '/w', 'review-pr', 'pr_open', 'https://github.com/o/r/pull/7', 7, now, now));
+
+    const db = openDb(file);
+    try {
+      expect(columns(file, 'tasks').slice(-5)).toEqual(['pr_author', 'pr_feedback_seen', 'auto_answer_review', 'own_review', 'own_review_sha']);
+      const store = new Store(db);
+      expect(store.getTask('t_old')).toMatchObject({ prNumber: 7, prAuthor: null });
+      // a new row goes through the positional insert with the column last
+      store.insertTask({ ...blankTask('t_new'), prAuthor: 'bob', createdAt: now, updatedAt: now });
+      expect(store.getTask('t_new')!.prAuthor).toBe('bob');
+    } finally { db.close(); }
+    expect(versions(file)).toEqual([CURRENT_SCHEMA_VERSION]);
+  });
+
+  it('a task written before the pr_feedback_seen migration loads with an empty seen set, and the column is added last', () => {
+    const file = dbFile('sdlc-db-pr-feedback-seen-');
+    const at = MIGRATIONS.findIndex((m) => m.includes('pr_feedback_seen'));   // found by content: later migrations are appended after it
+    expect(at).toBeGreaterThan(0);
+    handBuiltDb(file, at, [at]);
+    expect(columns(file, 'tasks')).toContain('pr_author');
+    expect(columns(file, 'tasks')).not.toContain('pr_feedback_seen');
+    const now = new Date().toISOString();
+    read(file, (db) => db.prepare('INSERT INTO tasks (id,title,initial_prompt,repo_path,base_branch,branch,worktree_path,pipeline_name,status,pr_url,pr_number,pr_feedback_cursor,created_at,updated_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)')
+      .run('t_old', 'x', 'p', '/r', 'main', 'sdlc/t_old', '/w', 'auto', 'pr_open', 'https://github.com/o/r/pull/7', 7, 'comment:2', now, now));
+
+    const db = openDb(file);
+    try {
+      expect(columns(file, 'tasks').slice(-4)).toEqual(['pr_feedback_seen', 'auto_answer_review', 'own_review', 'own_review_sha']);
+      const store = new Store(db);
+      // NULL reads as an empty set; the legacy cursor is still there for the engine to migrate
+      expect(store.getTask('t_old')).toMatchObject({ prNumber: 7, prFeedbackCursor: 'comment:2', prFeedbackSeen: [] });
+      // a new row goes through the positional insert with the column last, and the update writes it too
+      store.insertTask({ ...blankTask('t_new'), prFeedbackSeen: ['a', 'b'], createdAt: now, updatedAt: now });
+      expect(store.getTask('t_new')!.prFeedbackSeen).toEqual(['a', 'b']);
+      const t = store.getTask('t_new')!;
+      t.prFeedbackSeen = ['a', 'b', 'c']; store.updateTask(t);
+      expect(store.getTask('t_new')!.prFeedbackSeen).toEqual(['a', 'b', 'c']);
+    } finally { db.close(); }
+    expect(versions(file)).toEqual([CURRENT_SCHEMA_VERSION]);
+  });
+
+  it('a task written before the auto_answer_review migration loads with the toggle off, and the column is added last', () => {
+    const file = dbFile('sdlc-db-auto-answer-review-');
+    const at = MIGRATIONS.findIndex((m) => m.includes('auto_answer_review'));   // found by content: later migrations are appended after it
+    expect(at).toBeGreaterThan(0);
+    handBuiltDb(file, at, [at]);
+    expect(columns(file, 'tasks')).toContain('pr_feedback_seen');
+    expect(columns(file, 'tasks')).not.toContain('auto_answer_review');
+    const now = new Date().toISOString();
+    read(file, (db) => db.prepare('INSERT INTO tasks (id,title,initial_prompt,repo_path,base_branch,branch,worktree_path,pipeline_name,status,pr_url,pr_number,created_at,updated_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)')
+      .run('t_old', 'x', 'p', '/r', 'main', 'feature', '/w', 'review-pr', 'pr_open', 'https://github.com/o/r/pull/7', 7, now, now));
+
+    const db = openDb(file);
+    try {
+      const info = read(file, (d) => d.prepare('PRAGMA table_info(tasks)').all() as { name: string; dflt_value: string | null; notnull: number }[]);
+      expect(info.find((c) => c.name === 'auto_answer_review')).toMatchObject({ name: 'auto_answer_review', dflt_value: '0', notnull: 1 });
+      const store = new Store(db);
+      // the column is backfilled with DEFAULT 0: an existing task keeps waiting for the human
+      expect(store.getTask('t_old')).toMatchObject({ prNumber: 7, autoAnswerReview: false });
+      // a new row goes through the positional insert with the column last, and the update writes it too
+      store.insertTask({ ...blankTask('t_new'), autoAnswerReview: true, createdAt: now, updatedAt: now });
+      expect(store.getTask('t_new')!.autoAnswerReview).toBe(true);
+      const t = store.getTask('t_new')!;
+      t.autoAnswerReview = false; store.updateTask(t);
+      expect(store.getTask('t_new')!.autoAnswerReview).toBe(false);
+    } finally { db.close(); }
+    expect(versions(file)).toEqual([CURRENT_SCHEMA_VERSION]);
+  });
+
+  it('a task written before the own_review migration loads with no verdict, and the columns are added last', () => {
+    const file = dbFile('sdlc-db-own-review-');
+    const at = MIGRATIONS.findIndex((m) => m.includes('own_review'));   // found by content: later migrations are appended after it
+    expect(at).toBeGreaterThan(0);
+    handBuiltDb(file, at, [at]);
+    expect(columns(file, 'tasks')).toContain('auto_answer_review');
+    expect(columns(file, 'tasks')).not.toContain('own_review');
+    expect(columns(file, 'tasks')).not.toContain('own_review_sha');
+    const now = new Date().toISOString();
+    read(file, (db) => db.prepare('INSERT INTO tasks (id,title,initial_prompt,repo_path,base_branch,branch,worktree_path,pipeline_name,status,pr_url,pr_number,review_decision,review_decision_sha,created_at,updated_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)')
+      .run('t_old', 'x', 'p', '/r', 'main', 'feature', '/w', 'review-pr', 'pr_open', 'https://github.com/o/r/pull/7', 7, 'APPROVED', 'cafe', now, now));
+
+    const db = openDb(file);
+    try {
+      const info = read(file, (d) => d.prepare('PRAGMA table_info(tasks)').all() as { name: string; type: string; dflt_value: string | null; notnull: number }[]);
+      expect(info.slice(-2)).toMatchObject([{ name: 'own_review', type: 'TEXT', dflt_value: null, notnull: 0 }, { name: 'own_review_sha', type: 'TEXT', dflt_value: null, notnull: 0 }]);
+      const store = new Store(db);
+      // NULL reads as no verdict; what the row already had is untouched
+      expect(store.getTask('t_old')).toMatchObject({ prNumber: 7, ownReview: null, ownReviewSha: null, reviewDecision: 'APPROVED', reviewDecisionSha: 'cafe' });
+      // a new row goes through the positional insert with the columns last, and the update writes them too
+      store.insertTask({ ...blankTask('t_new'), ownReview: 'CHANGES_REQUESTED', ownReviewSha: 'beef', jiraKey: 'ABC-1', autoAnswerReview: true, createdAt: now, updatedAt: now });
+      expect(store.getTask('t_new')).toMatchObject({ ownReview: 'CHANGES_REQUESTED', ownReviewSha: 'beef', jiraKey: 'ABC-1', autoAnswerReview: true, reviewDecision: null });
+      const t = store.getTask('t_new')!;
+      for (const [state, sha] of [['APPROVED', 'cafe'], ['COMMENTED', 'f00d'], [null, null]] as const) {
+        t.ownReview = state; t.ownReviewSha = sha; store.updateTask(t);
+        expect(store.getTask('t_new')).toMatchObject({ ownReview: state, ownReviewSha: sha });
+      }
+      // a state this build does not show (written by hand, or by a newer build) reads as no verdict instead of leaking into the chip
+      db.prepare("UPDATE tasks SET own_review='DISMISSED', own_review_sha='cafe' WHERE id='t_new'").run();
+      expect(store.getTask('t_new')).toMatchObject({ ownReview: null, ownReviewSha: 'cafe' });
+    } finally { db.close(); }
+    expect(versions(file)).toEqual([CURRENT_SCHEMA_VERSION]);
+  });
+
+  it('adds the automation ledger to a database written before it existed, keeping what was there', () => {
+    const file = dbFile('sdlc-db-ledger-');
+    const at = MIGRATIONS.findIndex((m) => m.includes('CREATE TABLE automation_ledger'));
+    expect(at).toBeGreaterThan(0);
+    handBuiltDb(file, at, [at]);
+    const tables = () => read(file, (db) => (db.prepare("SELECT name FROM sqlite_master WHERE type='table'").all() as { name: string }[]).map((r) => r.name));
+    expect(tables()).not.toContain('automation_ledger');
+    const now = new Date().toISOString();
+    read(file, (db) => db.prepare('INSERT INTO tasks (id,title,initial_prompt,repo_path,base_branch,branch,worktree_path,pipeline_name,status,created_at,updated_at) VALUES (?,?,?,?,?,?,?,?,?,?,?)')
+      .run('t_old', 'x', 'p', '/r', 'main', 'sdlc/t_old', '/w', 'review-pr', 'pr_open', now, now));
+
+    const db = openDb(file);
+    try {
+      const store = new Store(db);
+      expect(store.getTask('t_old')!.status).toBe('pr_open');
+      expect(columns(file, 'automation_ledger')).toEqual(['automation', 'event_key', 'task_id', 'created_at']);
+      expect(store.listLedger('team')).toEqual([]);
+      expect(store.ledgerByTask('t_old')).toBeNull();
+
+      store.insertLedger({ automation: 'team', eventKey: 'acme/a#1', taskId: 't_old', createdAt: '2026-01-01T00:00:00.000Z' });
+      store.insertLedger({ automation: 'team', eventKey: 'acme/a#2', taskId: 't_2', createdAt: '2026-01-02T00:00:00.000Z' });
+      store.insertLedger({ automation: 'other', eventKey: 'acme/a#1', taskId: 't_3', createdAt: '2026-01-03T00:00:00.000Z' });   // the same event under another rule is its own row
+      expect(store.hasLedger('team', 'acme/a#1')).toBe(true);
+      expect(store.hasLedger('team', 'acme/a#3')).toBe(false);
+      expect(store.countLedger('team')).toBe(2);
+      expect(store.listLedger('team').map((e) => e.eventKey)).toEqual(['acme/a#2', 'acme/a#1']);   // newest first
+      expect(store.ledgerByTask('t_old')).toEqual({ automation: 'team', eventKey: 'acme/a#1', taskId: 't_old', createdAt: '2026-01-01T00:00:00.000Z' });
+
+      // one row per rule and event, whatever task it would point at
+      expect(() => store.insertLedger({ automation: 'team', eventKey: 'acme/a#1', taskId: 't_9', createdAt: now })).toThrow(/UNIQUE|constraint/i);
+      expect(store.countLedger('team')).toBe(2);
+    } finally { db.close(); }
+    expect(versions(file)).toEqual([CURRENT_SCHEMA_VERSION]);
   });
 
   it('repairs while another connection has the DB open', () => {

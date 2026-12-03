@@ -4,15 +4,25 @@ import type { ModelOverrides } from '@sdlc/shared';
 import { api, type Config, type ModelChoice, type PipelineInfo, type TaskRow } from '../lib/api.js';
 import { useStore } from '../lib/store.js';
 import { Money, ago } from '../components/Common.js';
+import { PrLink } from '../components/PrLink.js';
 import { ModelPicker } from '../components/ModelPicker.js';
 import { RepoPicker, resolveRepoPath, type RepoChoice } from '../components/RepoPicker.js';
 
 const FINISHED = ['merged', 'closed', 'aborted'];
-/** reviewDecision is optional: child tasks on the task page carry a narrower shape than a full task. */
-type ChipTask = { status: string; prNumber: number | null; reviewDecision?: string | null };
+/** reviewDecision and ownReview are optional: child tasks on the task page carry a narrower shape than a full task. */
+type ChipTask = { status: string; prNumber: number | null; reviewDecision?: string | null; ownReview?: string | null };
+type ChipView = { cls: string; label: string; title?: string };
+/** A reviewer task's own verdict on its open PR (the server stores it only for that role). */
+const OWN_REVIEW_VIEW: Record<string, ChipView> = {
+  APPROVED: { cls: 'approved', label: 'approved', title: 'you approved this pull request on GitHub; not merged yet' },
+  COMMENTED: { cls: 'comment', label: 'comment', title: 'you reviewed with comments on GitHub, without approving or requesting changes; not merged yet' },
+  CHANGES_REQUESTED: { cls: 'reject', label: 'reject', title: 'you requested changes on GitHub; not merged yet' },
+};
 /** succeeded = the pipeline is done, not that the code is delivered: without a PR the branch still waits to be landed. */
-export function statusView(t: ChipTask): { cls: string; label: string; title?: string } {
+export function statusView(t: ChipTask): ChipView {
   if (t.status === 'succeeded' && !t.prNumber) return { cls: 'ready', label: 'ready to land', title: 'pipeline finished; the branch is not merged yet (Create PR or Land)' };
+  const own = t.status === 'pr_open' && t.ownReview && Object.hasOwn(OWN_REVIEW_VIEW, t.ownReview) ? OWN_REVIEW_VIEW[t.ownReview] : undefined;
+  if (own) return { ...own };
   if (t.status === 'pr_open' && t.reviewDecision === 'APPROVED') return { cls: 'approved', label: 'approved', title: 'approved on GitHub; not merged yet (Land to merge it)' };
   return { cls: t.status, label: t.status };
 }
@@ -39,7 +49,7 @@ export function Dashboard() {
         <table><thead><tr><th>Task</th><th>Status</th><th className="hide-sm">Phase</th><th>Cost</th><th className="hide-sm">Age</th></tr></thead>
           <tbody>{visible.map((t) => (
             <tr key={t.id}>
-              <td><Link href={`/tasks/${t.id}`}>{t.title}</Link><div className="small muted">{t.pipelineName} · <span className="mono">{t.branch}</span>{(() => { const p = parentOf(t, tasks); return p ? <> · on <Link href={`/tasks/${p.id}`}>{p.title}</Link></> : null; })()}{t.prUrl ? <> · <a href={t.prUrl} target="_blank" rel="noreferrer">PR #{t.prNumber}</a></> : null}</div></td>
+              <td><Link href={`/tasks/${t.id}`}>{t.title}</Link><div className="small muted">{t.pipelineName} · <span className="mono">{t.branch}</span>{(() => { const p = parentOf(t, tasks); return p ? <> · on <Link href={`/tasks/${p.id}`}>{p.title}</Link></> : null; })()}{t.prUrl ? <> · <PrLink url={t.prUrl} number={t.prNumber} author={t.prAuthor} /></> : null}</div></td>
               <td><StatusChip t={t} />{t.openHil ? <Link href={`/hil?task=${t.id}`} className="badge">{t.openHil}</Link> : null}</td>
               <td className="hide-sm mono small">{t.currentPhase ?? ''}</td>
               <td><Money v={t.totalCostUsd} /></td>

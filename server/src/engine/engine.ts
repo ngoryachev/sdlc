@@ -17,7 +17,7 @@ import { evalExpr } from '../pipeline/expr.js';
 import { renderBody, renderTemplate } from '../pipeline/template.js';
 import { jiraKeyFrom, withJiraKey } from './jira.js';
 import { adoptWorktree, branchNameFor, createWorktree, defaultBase, deleteLocalBranch, deleteRemoteBranch, diffAgainst, fetchBranch, git, isAncestor, isSdlcBranch, mergeLocally, push, pushBranch, recreateWorktree, refExists, remoteHasBranch, remotes, removeWorktree, renameBranch, repoToplevel, slugFromRemote, syncBranchWithRemote, syncLocalBase, taskCommitCount } from '../git/git.js';
-import { TRUSTED_ASSOCIATIONS, type GitHub, type MergeMethod, type PrInfo, type RepoAuth } from '../git/gh.js';
+import { TRUSTED_ASSOCIATIONS, ownReviewOf, type GitHub, type MergeMethod, type PrComment, type PrInfo, type RepoAuth } from '../git/gh.js';
 import type { RepoAccounts } from '../git/accounts.js';
 import type { Store } from '../store/repo.js';
 import type { EventBus } from '../store/events.js';
@@ -40,6 +40,8 @@ export interface CreateTaskInput {
   reviewMode?: 'conceptual' | 'line'; postReview?: boolean; title?: string;
   /** Reviewer tasks: approve the pull request without asking when the review came out clean. Default: true. */
   approveOnClean?: boolean;
+  /** Reviewer tasks: answer the review checkpoint with its defaults, with no human involved (automation rules). Default: false. */
+  autoAnswerReview?: boolean;
   /** Work on an existing branch instead of creating one ("start from this branch"). */
   branch?: string;
   /** An open pull request as the source: its head branch becomes the task branch, its base the task base. */
@@ -103,7 +105,7 @@ export class Engine {
     if (input.prNumber) {
       pr = await this.d.github.prView(repoPath, input.prNumber, auth);
       if (pr.state !== 'OPEN') throw new HttpError(409, `PR #${input.prNumber} is ${pr.state}`);
-      if (store.listTasks().some((t) => t.prNumber === pr!.number && t.repoPath === repoPath && !['failed', 'aborted', 'merged', 'closed'].includes(t.status))) throw new HttpError(409, `PR #${pr.number} is already attached to a task`);
+      if (store.listTasks().some((t) => t.prNumber === pr!.number && t.repoPath === repoPath && !['failed', 'aborted', 'merged', 'closed'].includes(t.status))) throw new PrAttachedError(pr.number);
     }
     if (spec.wait_for_feedback && !pr) throw new HttpError(400, `pipeline ${spec.name} works on an existing pull request: pass its number`);
 
@@ -155,9 +157,9 @@ export class Engine {
       id, title, initialPrompt: prompt, refinedPrompt: null, repoPath, repoSlug: slug,
       baseRemote, baseBranch, branch: wt.branch, worktreePath: wt.worktreePath, pipelineName: spec.name,
       reviewMode: input.reviewMode ?? repoConfig.review_mode ?? 'conceptual', postReview: input.postReview ?? repoConfig.post_review ?? false,
-      approveOnClean: input.approveOnClean ?? true,
-      status: 'created', totalCostUsd: 0, prUrl: pr?.url ?? null, prNumber: pr?.number ?? null, prFeedbackCursor: null, prHeadSha: pr?.headRefOid ?? null,
-      reviewDecision: null, reviewDecisionSha: null,
+      approveOnClean: input.approveOnClean ?? true, autoAnswerReview: input.autoAnswerReview ?? false,
+      status: 'created', totalCostUsd: 0, prUrl: pr?.url ?? null, prNumber: pr?.number ?? null, prAuthor: pr?.author?.login ?? null, prFeedbackCursor: null, prFeedbackSeen: [], prHeadSha: pr?.headRefOid ?? null,
+      reviewDecision: null, reviewDecisionSha: null, ownReview: null, ownReviewSha: null,
       modelOverrides: input.modelOverrides ?? null, jiraKey, createdAt: now, updatedAt: now,
     };
     const run: PipelineRun = { id: newId('r'), taskId: id, pipelineName: spec.name,
@@ -256,8 +258,10 @@ export class Engine {
       const title = o.title?.trim() || task.title;
       // the issue key is a property of the published title, not of the task's own
       const created = await this.d.github.prCreate({ cwd: task.repoPath, head: task.branch, base: task.baseBranch, title: withJiraKey(title, task.jiraKey), body: this.prBody(task), draft: !!o.draft }, auth);
+      // best effort: the author is shown next to the PR link; sync fills it in later when this lookup fails
+      const author = (await this.d.github.prView(task.repoPath, created.number, auth).catch(() => null))?.author?.login ?? null;
       const fresh = this.mustTask(taskId);
-      fresh.prUrl = created.url; fresh.prNumber = created.number; fresh.title = title; fresh.updatedAt = nowIso(); store.updateTask(fresh);
+      fresh.prUrl = created.url; fresh.prNumber = created.number; fresh.prAuthor = author; fresh.title = title; fresh.updatedAt = nowIso(); store.updateTask(fresh);
       events.emit('git.pr_created', { taskId, url: created.url, number: created.number }, { taskId });
       this.setTaskStatus(fresh, 'pr_open');
       return this.mustTask(taskId);
@@ -339,6 +343,18 @@ export class Engine {
     const auth = await this.d.accounts.forRepo(t.repoPath);
     if (t.prNumber) {
       const pr = await this.d.github.prView(t.repoPath, t.prNumber, auth);
+      // the PR author is shown next to the PR link; this also backfills tasks created before it was stored.
+      // Written on a fresh read (abort does not take the task lock) and mirrored on `t`, so later writes of `t` keep it.
+      const author = pr.author?.login;
+      if (author && author !== t.prAuthor) {
+        const fresh = store.getTask(taskId);
+        if (fresh) {
+          fresh.prAuthor = author; store.updateTask(fresh);
+          // reaches an open dashboard live; not a sync change, so `syncTasks().changes` stays as it was
+          this.d.events.emit('task.updated', { task: fresh, change: `PR author @${author}` }, { taskId });
+        }
+        t.prAuthor = author;
+      }
       // a pull request that is over decides the task, whatever the task was doing: before the stale-checkpoint
       // check and before following the base, because none of that matters once the PR is merged or closed
       if (pr.state === 'MERGED' || pr.state === 'CLOSED') {
@@ -357,10 +373,11 @@ export class Engine {
         this.d.events.emit('task.updated', { task: t, change: `base ${from} → ${pr.baseRefName} (changed on GitHub)` }, { taskId });
         return `base → ${pr.baseRefName}`;
       }
-      // every pr_open task keeps GitHub's review verdict, whichever side of the PR it is on
-      const approval = this.applyReviewDecision(t, pr);
+      // every pr_open task keeps a review verdict: the reviewer side its own account's, the author side GitHub's overall
+      // one. Before `syncPrRole`, so a moved head drops an approval in the same sync that starts the re-review.
+      const mark = this.roleOfTask(t.id) === 'reviewer' ? this.applyOwnReview(t, pr, auth) : this.applyReviewDecision(t, pr);
       const rest = await this.syncPrRole(t, pr, auth);
-      return [approval, rest].filter(Boolean).join('; ') || null;
+      return [mark, rest].filter(Boolean).join('; ') || null;
     }
     if (!['pr_open', 'succeeded'].includes(t.status)) return null;
     // no PR: did the branch reach its base some other way (merged by hand, another tool)?
@@ -406,6 +423,34 @@ export class Engine {
     this.d.store.updateTask(t);
     if (wasMarked === isMarked) return null;              // e.g. null → REVIEW_REQUIRED: persisted, but nothing to show
     const note = isMarked ? 'approved on GitHub' : stale ? 'approval dropped (new commits)' : `approval dropped (${raw ?? 'no review'} on GitHub)`;
+    this.d.events.emit('task.updated', { task: t, change: note }, { taskId: t.id });
+    return note;
+  }
+
+  /**
+   * Reviewer side: keeps what the account sdlc reviews this repository with last decided on the PR (`ownReviewOf`),
+   * whether sdlc posted that review or it was submitted by hand. GitHub's overall `reviewDecision` is not used here and
+   * a stored one (a task synced by an older build) is cleared, so the dashboard needs no role to pick the chip.
+   * When the verdict cannot be told (no account, no reviews in the answer, an approval with no PR head to compare it
+   * with) the stored one is left alone, or the mark would flap. Returns a note only when the visible mark changed.
+   */
+  private applyOwnReview(t: Task, pr: PrInfo, auth: RepoAuth): string | null {
+    const legacy = !t.ownReview && t.reviewDecision === 'APPROVED';   // the overall approval an older build showed
+    const before = legacy ? 'APPROVED' : t.ownReview;
+    const own = auth.user && pr.reviews ? ownReviewOf(pr.reviews, auth.user, pr.headRefOid) : null;
+    const state = own ? own.state : t.ownReview;
+    const sha = own ? own.sha : t.ownReviewSha;
+    if (state === t.ownReview && sha === t.ownReviewSha && t.reviewDecision === null && t.reviewDecisionSha === null) return null;
+    t.ownReview = state; t.ownReviewSha = sha; t.reviewDecision = null; t.reviewDecisionSha = null; t.updatedAt = nowIso();
+    this.d.store.updateTask(t);
+    if (state === before) return null;                    // e.g. only the commit of a `comment` moved: persisted, nothing to show
+    const note = state === 'APPROVED' ? 'you approved on GitHub'
+      : state === 'CHANGES_REQUESTED' ? 'your review: changes requested'
+      : state === 'COMMENTED' ? 'your review: comment'
+      : own?.dropped === 'stale' ? (before === 'APPROVED' ? 'approval dropped (new commits)' : 'your review dropped (approved on an older commit)')
+      : legacy ? 'approval dropped (not your own review)'
+      : own?.dropped === 'dismissed' ? 'your review dropped (dismissed on GitHub)'
+      : 'your review dropped (no review on GitHub)';
     this.d.events.emit('task.updated', { task: t, change: note }, { taskId: t.id });
     return note;
   }
@@ -783,6 +828,8 @@ export class Engine {
       // refresh task (git phase may have set pr fields) and account cost
       const fresh = store.getTask(taskId)!;
       fresh.prUrl = task.prUrl; fresh.prNumber = task.prNumber;
+      // a login sync wrote while the phase ran survives the phase's stale in-memory null
+      fresh.prAuthor = task.prAuthor ?? fresh.prAuthor;
       if (pr.costUsd) { fresh.totalCostUsd += pr.costUsd; events.emit('task.cost', { taskId, totalCostUsd: fresh.totalCostUsd }, { taskId }); }
       fresh.updatedAt = nowIso(); store.updateTask(fresh);
 
@@ -998,15 +1045,16 @@ export class Engine {
         break;
       }
       case 'pr_feedback': {
+        const p = hil.payload as Extract<typeof hil.payload, { kind: 'pr_feedback' }>;
+        // whatever the answer (fix all, fix some, skip), every comment the human was shown is handled: it never comes back
+        this.markPrFeedbackSeen(task, p.comments.map((c) => c.id));
         if (response.decision === 'approve') {
           await this.ensureWorktree(task);
-          const p = hil.payload as Extract<typeof hil.payload, { kind: 'pr_feedback' }>;
-          task.prFeedbackCursor = p.comments.at(-1)?.id ?? task.prFeedbackCursor;
-          // per comment: fix (default) or skip; skipped ones are marked read and never come back
+          // per comment: fix (default) or skip
           const picked = p.comments.filter((c) => response.comments?.[c.id] !== 'skip');
           // every comment skipped but guidance typed: the guidance alone still goes to the implementer, it is not dropped
           if (!picked.length && response.comment?.trim()) { goBack(backTarget(['implement']), `The human reviewed the pull request comments and left guidance. Address it, keep changes minimal, then stop.\n\n${response.comment.trim()}`); break; }
-          if (!picked.length) { closePhase('skipped', 'skipped'); store.updateTask(task); run.status = 'succeeded'; this.saveRun(run); this.setTaskStatus(task, 'pr_open'); return { done: true }; }
+          if (!picked.length) { closePhase('skipped', 'skipped'); run.status = 'succeeded'; this.saveRun(run); this.setTaskStatus(task, 'pr_open'); return { done: true }; }
           const text = picked.map((c) => `- ${c.author}${c.path ? ` (${c.path}${c.line ? `:${c.line}` : ''})` : ''}: ${c.body}`).join('\n');
           goBack(backTarget(['implement']), `Reviewers left comments on the pull request. Address each one, keep changes minimal, then stop.\n\n${text}${response.comment ? `\n\nAdditional guidance: ${response.comment}` : ''}`);
         } else { // skip: stay idle with the PR open
@@ -1091,13 +1139,22 @@ export class Engine {
     const fb = await this.d.github.prFeedback(task.repoPath, task.prNumber, auth);
     if (fb.state === 'MERGED') { await this.markMerged(task, auth); return { new: 0, state: fb.state }; }
     if (fb.state === 'CLOSED') { this.setTaskStatus(task, 'closed'); return { new: 0, state: fb.state }; }
-    const cursorIdx = task.prFeedbackCursor ? fb.comments.findIndex((c) => c.id === task.prFeedbackCursor) : -1;
-    const all = fb.comments.slice(cursorIdx + 1).filter((c) => c.body.trim());
+    this.migratePrFeedbackCursor(task, fb.comments);
+    // by id, not by position: GitHub's order shifts (inline comments of a pending review predate the review, deletions)
+    const seen = new Set(task.prFeedbackSeen);
+    const unseen = fb.comments.filter((c) => !seen.has(c.id));
+    // the body of an APPROVED review is a sign-off, not a request for changes; inline comments inside it carry
+    // `inline:*` ids and no reviewState, so they still count
+    const isApprovedReviewBody = (c: PrComment) => c.id.startsWith('review:') && c.reviewState === 'APPROVED';
+    const all = unseen.filter((c) => c.body.trim() && !isApprovedReviewBody(c));
     const me = auth.user;   // the account sdlc posts with for this repo: its own comments (QA report, "addressed" notes) are never feedback
     const others = me ? all.filter((c) => c.author !== me) : all;
     const fresh = this.d.config.pr_feedback_from === 'anyone' ? others : others.filter((c) => !c.association || TRUSTED_ASSOCIATIONS.has(c.association));
     if (others.length !== fresh.length) events.emit('engine.warning', { taskId, message: `pr feedback: ignored ${others.length - fresh.length} comment(s) from non-collaborators (pr_feedback_from: collaborators)` }, { taskId });
-    if (!fresh.length && all.length) { task.prFeedbackCursor = all.at(-1)!.id; task.updatedAt = nowIso(); store.updateTask(task); }
+    // what is not feedback (empty, APPROVED review bodies, sdlc's own, non-collaborators) is settled now, so it is neither counted nor warned about again
+    const freshIds = new Set(fresh.map((c) => c.id));
+    const dropped = unseen.filter((c) => !freshIds.has(c.id)).map((c) => c.id);
+    if (dropped.length) this.markPrFeedbackSeen(task, dropped);
     if (!fresh.length) return { new: 0, state: fb.state };
     const hil = newHilRequest({ taskId, phaseRunId: null, kind: 'pr_feedback', title: task.title, summary: `${fresh.length} new comment(s) on the PR`,
       payload: { kind: 'pr_feedback', prUrl: task.prUrl ?? '', comments: fresh.map((c) => ({ id: c.id, author: c.author, body: c.body, path: c.path, line: c.line, url: c.url, reviewState: c.reviewState })) } });
@@ -1107,6 +1164,35 @@ export class Engine {
     run.status = 'waiting_hil'; this.saveRun(run);
     this.setTaskStatus(task, 'waiting_hil');
     return { new: fresh.length, hilId: hil.id, state: fb.state };
+  }
+
+  /** Adds comment ids to the task's handled set (deduplicated) and saves the task. */
+  private markPrFeedbackSeen(task: Task, ids: string[]): void {
+    const seen = new Set(task.prFeedbackSeen ?? []);
+    const before = seen.size;
+    for (const id of ids) seen.add(id);
+    if (seen.size === before) return;
+    task.prFeedbackSeen = [...seen];
+    task.updatedAt = nowIso(); this.d.store.updateTask(task);
+  }
+
+  /**
+   * A task from before `prFeedbackSeen` remembers handled feedback as a positional cursor (the last comment id handled).
+   * On its first poll that becomes part of the seen set: every comment up to and including the cursor. If the cursor's
+   * comment is gone, there is no telling what came after it, so everything there is now counts as handled (a warning
+   * says so) rather than flooding the human with the PR's whole history. The cursor is cleared and never written again.
+   * Runs whenever a cursor is still set, even if the seen set is not empty: a request open at upgrade time and answered
+   * after it already fills the set with its own comments, and those up to the cursor must still count as handled.
+   */
+  private migratePrFeedbackCursor(task: Task, comments: PrComment[]): void {
+    const cursor = task.prFeedbackCursor;
+    if (!cursor) return;
+    const idx = comments.findIndex((c) => c.id === cursor);
+    const ids = (idx >= 0 ? comments.slice(0, idx + 1) : comments).map((c) => c.id);
+    if (idx < 0) this.d.events.emit('engine.warning', { taskId: task.id, message: `pr feedback: legacy cursor ${cursor} not found; marked ${ids.length} existing comment(s) as seen` }, { taskId: task.id });
+    task.prFeedbackSeen = [...new Set([...(task.prFeedbackSeen ?? []), ...ids])];
+    task.prFeedbackCursor = null;
+    task.updatedAt = nowIso(); this.d.store.updateTask(task);
   }
 
   roleOfTask(taskId: string): TaskRole {
@@ -1374,6 +1460,8 @@ async function runSetup(repoConfig: RepoConfig, cwd: string, fileEnv: Record<str
 }
 
 export class HttpError extends Error { constructor(public status: number, message: string, public extra: Record<string, unknown> = {}) { super(message); } }
+/** The pull request already belongs to a task that is not over. Its own class so a caller (automations) can tell it from other refusals without reading the message. */
+export class PrAttachedError extends HttpError { constructor(prNumber: number) { super(409, `PR #${prNumber} is already attached to a task`); } }
 
 export function snapshot(run: PipelineRun): { spec: PipelineSpec; loaded: LoadedPipeline; seg: { fromIdx: number; toIdx: number } } {
   const s = run.pipelineSnapshot as { spec: unknown; baseDir: string; filePath: string; from?: string; to?: string };

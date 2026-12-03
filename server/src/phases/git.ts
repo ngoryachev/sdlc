@@ -98,6 +98,8 @@ export class GitPhaseExecutor implements PhaseExecutor<GitPhaseSpec> {
         const body = p.body ? renderBody(fs.readFileSync(resolvePipelineFile(ctx.loaded, p.body), 'utf8'), bodyTpl, LINK_VARS) : `Task: ${task.id}`;
         const created = await github.prCreate({ cwd: task.repoPath, head: task.branch, base: task.baseBranch, title, body, draft }, auth);
         task.prUrl = created.url; task.prNumber = created.number;
+        // best effort: the author is shown next to the PR link; a failed lookup leaves it null for sync to fill in
+        task.prAuthor = (await github.prView(task.repoPath, created.number, auth).catch(() => null))?.author?.login ?? null;
         pr.resultText = created.url;
         events.emit('git.pr_created', { taskId: task.id, url: created.url, number: created.number }, { taskId: task.id, phaseRunId: pr.id });
       }
