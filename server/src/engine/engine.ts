@@ -17,7 +17,7 @@ import { evalExpr } from '../pipeline/expr.js';
 import { renderBody, renderTemplate } from '../pipeline/template.js';
 import { jiraKeyFrom, withJiraKey } from './jira.js';
 import { adoptWorktree, branchNameFor, createWorktree, defaultBase, deleteLocalBranch, deleteRemoteBranch, diffAgainst, fetchBranch, git, isAncestor, isSdlcBranch, mergeLocally, push, pushBranch, recreateWorktree, refExists, remoteHasBranch, remotes, removeWorktree, renameBranch, repoToplevel, slugFromRemote, syncBranchWithRemote, syncLocalBase, taskCommitCount } from '../git/git.js';
-import { TRUSTED_ASSOCIATIONS, type GitHub, type MergeMethod, type PrComment, type PrInfo, type RepoAuth } from '../git/gh.js';
+import { TRUSTED_ASSOCIATIONS, ownReviewOf, type GitHub, type MergeMethod, type PrComment, type PrInfo, type RepoAuth } from '../git/gh.js';
 import type { RepoAccounts } from '../git/accounts.js';
 import type { Store } from '../store/repo.js';
 import type { EventBus } from '../store/events.js';
@@ -159,7 +159,7 @@ export class Engine {
       reviewMode: input.reviewMode ?? repoConfig.review_mode ?? 'conceptual', postReview: input.postReview ?? repoConfig.post_review ?? false,
       approveOnClean: input.approveOnClean ?? true, autoAnswerReview: input.autoAnswerReview ?? false,
       status: 'created', totalCostUsd: 0, prUrl: pr?.url ?? null, prNumber: pr?.number ?? null, prAuthor: pr?.author?.login ?? null, prFeedbackCursor: null, prFeedbackSeen: [], prHeadSha: pr?.headRefOid ?? null,
-      reviewDecision: null, reviewDecisionSha: null,
+      reviewDecision: null, reviewDecisionSha: null, ownReview: null, ownReviewSha: null,
       modelOverrides: input.modelOverrides ?? null, jiraKey, createdAt: now, updatedAt: now,
     };
     const run: PipelineRun = { id: newId('r'), taskId: id, pipelineName: spec.name,
@@ -373,10 +373,11 @@ export class Engine {
         this.d.events.emit('task.updated', { task: t, change: `base ${from} → ${pr.baseRefName} (changed on GitHub)` }, { taskId });
         return `base → ${pr.baseRefName}`;
       }
-      // every pr_open task keeps GitHub's review verdict, whichever side of the PR it is on
-      const approval = this.applyReviewDecision(t, pr);
+      // every pr_open task keeps a review verdict: the reviewer side its own account's, the author side GitHub's overall
+      // one. Before `syncPrRole`, so a moved head drops an approval in the same sync that starts the re-review.
+      const mark = this.roleOfTask(t.id) === 'reviewer' ? this.applyOwnReview(t, pr, auth) : this.applyReviewDecision(t, pr);
       const rest = await this.syncPrRole(t, pr, auth);
-      return [approval, rest].filter(Boolean).join('; ') || null;
+      return [mark, rest].filter(Boolean).join('; ') || null;
     }
     if (!['pr_open', 'succeeded'].includes(t.status)) return null;
     // no PR: did the branch reach its base some other way (merged by hand, another tool)?
@@ -422,6 +423,34 @@ export class Engine {
     this.d.store.updateTask(t);
     if (wasMarked === isMarked) return null;              // e.g. null → REVIEW_REQUIRED: persisted, but nothing to show
     const note = isMarked ? 'approved on GitHub' : stale ? 'approval dropped (new commits)' : `approval dropped (${raw ?? 'no review'} on GitHub)`;
+    this.d.events.emit('task.updated', { task: t, change: note }, { taskId: t.id });
+    return note;
+  }
+
+  /**
+   * Reviewer side: keeps what the account sdlc reviews this repository with last decided on the PR (`ownReviewOf`),
+   * whether sdlc posted that review or it was submitted by hand. GitHub's overall `reviewDecision` is not used here and
+   * a stored one (a task synced by an older build) is cleared, so the dashboard needs no role to pick the chip.
+   * When the verdict cannot be told (no account, no reviews in the answer, an approval with no PR head to compare it
+   * with) the stored one is left alone, or the mark would flap. Returns a note only when the visible mark changed.
+   */
+  private applyOwnReview(t: Task, pr: PrInfo, auth: RepoAuth): string | null {
+    const legacy = !t.ownReview && t.reviewDecision === 'APPROVED';   // the overall approval an older build showed
+    const before = legacy ? 'APPROVED' : t.ownReview;
+    const own = auth.user && pr.reviews ? ownReviewOf(pr.reviews, auth.user, pr.headRefOid) : null;
+    const state = own ? own.state : t.ownReview;
+    const sha = own ? own.sha : t.ownReviewSha;
+    if (state === t.ownReview && sha === t.ownReviewSha && t.reviewDecision === null && t.reviewDecisionSha === null) return null;
+    t.ownReview = state; t.ownReviewSha = sha; t.reviewDecision = null; t.reviewDecisionSha = null; t.updatedAt = nowIso();
+    this.d.store.updateTask(t);
+    if (state === before) return null;                    // e.g. only the commit of a `comment` moved: persisted, nothing to show
+    const note = state === 'APPROVED' ? 'you approved on GitHub'
+      : state === 'CHANGES_REQUESTED' ? 'your review: changes requested'
+      : state === 'COMMENTED' ? 'your review: comment'
+      : own?.dropped === 'stale' ? (before === 'APPROVED' ? 'approval dropped (new commits)' : 'your review dropped (approved on an older commit)')
+      : legacy ? 'approval dropped (not your own review)'
+      : own?.dropped === 'dismissed' ? 'your review dropped (dismissed on GitHub)'
+      : 'your review dropped (no review on GitHub)';
     this.d.events.emit('task.updated', { task: t, change: note }, { taskId: t.id });
     return note;
   }

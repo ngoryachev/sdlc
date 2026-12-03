@@ -3,6 +3,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { promisify } from 'node:util';
+import type { OwnReview } from '@sdlc/shared';
 import { git, netEnv } from './git.js';
 
 const execFileP = promisify(execFile);
@@ -13,7 +14,12 @@ export interface GhAccount { login: string; active: boolean }
 export interface GhRepo { slug: string; description: string; isFork: boolean; isPrivate: boolean; pushedAt: string | null; defaultBranch: string; canPush: boolean }
 /** `reviewDecision` is GitHub's verdict over the whole PR: `APPROVED`, `CHANGES_REQUESTED`, `REVIEW_REQUIRED`, or empty when no review happened. */
 /** `author`: the GitHub account that opened the PR; GitHub refuses an approval from that same account (422). */
-export interface PrInfo { number: number; url: string; title: string; body: string; headRefName: string; baseRefName: string; state: string; isDraft: boolean; headRefOid?: string; reviewDecision?: string; author?: { login: string } }
+/** `reviews`: every review on the PR, including the viewer's own `PENDING` one; absent when the source did not ask for them. */
+export interface PrInfo { number: number; url: string; title: string; body: string; headRefName: string; baseRefName: string; state: string; isDraft: boolean; headRefOid?: string; reviewDecision?: string; author?: { login: string }; reviews?: PrReview[] }
+/** One review as `gh pr view --json reviews` reports it. `commit` is the PR head the review was submitted on (null once that commit is gone). */
+export interface PrReview { author: { login: string } | null; state: string; submittedAt?: string | null; commit?: { oid: string } | null }
+/** What one account's reviews add up to: the verdict to show, the commit it was given on, and why there is none (`dropped`). */
+export interface OwnReviewVerdict { state: OwnReview | null; sha: string | null; dropped: 'stale' | 'dismissed' | 'none' | null }
 /** One open pull request as `gh pr list` reports it; `reviews` are the submitted (and the viewer's pending) reviews. */
 export interface PrListItem { number: number; url: string; title: string; author: { login: string } | null; isDraft: boolean; baseRefName: string; headRefName: string; reviews: { author: { login: string } | null; state: string }[] }
 export interface PrComment { id: string; author: string; body: string; path?: string; line?: number; url: string; reviewState?: string; createdAt: string; association?: string }
@@ -65,6 +71,28 @@ export function mergeLogins(...lists: string[][]): string[] {
   const seen = new Map<string, string>();
   for (const login of lists.flat()) if (login && !seen.has(login.toLowerCase())) seen.set(login.toLowerCase(), login);
   return [...seen.values()];
+}
+
+/**
+ * The verdict of one account on a pull request, the way GitHub itself counts it: the account's latest `APPROVED`,
+ * `CHANGES_REQUESTED` or `DISMISSED` review decides, and a `COMMENTED` one (a plain comment review, a reply in a
+ * review thread) counts only when the account has none of those. `PENDING` reviews were never submitted and are ignored.
+ * An approval is valid for the commit it was given on: on any other head it is `stale` and not shown.
+ * Returns null when it cannot tell: the deciding review is an approval and the PR head is unknown.
+ */
+export function ownReviewOf(reviews: PrReview[], login: string, headOid: string | undefined): OwnReviewVerdict | null {
+  const me = login.toLowerCase();
+  const at = (r: PrReview) => Date.parse(r.submittedAt ?? '') || 0;
+  // a stable sort: reviews with the same (or no) time keep the order GitHub listed them in, which is chronological
+  const mine = reviews.filter((r) => r.author?.login?.toLowerCase() === me && r.state !== 'PENDING').sort((a, b) => at(a) - at(b));
+  const last = (states: string[]) => mine.filter((r) => states.includes(r.state)).at(-1);
+  const r = last(['APPROVED', 'CHANGES_REQUESTED', 'DISMISSED']) ?? last(['COMMENTED']);
+  if (!r) return { state: null, sha: null, dropped: 'none' };
+  if (r.state === 'DISMISSED') return { state: null, sha: null, dropped: 'dismissed' };
+  const sha = r.commit?.oid ?? null;
+  if (r.state !== 'APPROVED') return { state: r.state as OwnReview, sha, dropped: null };
+  if (!headOid) return null;
+  return sha === headOid ? { state: 'APPROVED', sha, dropped: null } : { state: null, sha: null, dropped: 'stale' };
 }
 
 function ghEnv(token: string | null | undefined, clearTokens = false): NodeJS.ProcessEnv {
@@ -176,7 +204,7 @@ export class GhCli implements GitHub {
 
   async prView(cwd: string, number: number, auth: RepoAuth): Promise<PrInfo> {
     const repo = await this.prRepo(cwd, auth);
-    return JSON.parse(await gh(['pr', 'view', String(number), '--repo', repo, '--json', 'number,url,title,body,headRefName,baseRefName,state,isDraft,headRefOid,reviewDecision,author'], { token: auth.token })) as PrInfo;
+    return JSON.parse(await gh(['pr', 'view', String(number), '--repo', repo, '--json', 'number,url,title,body,headRefName,baseRefName,state,isDraft,headRefOid,reviewDecision,author,reviews'], { token: auth.token })) as PrInfo;
   }
 
   async prList(cwd: string, auth: RepoAuth): Promise<PrListItem[]> {

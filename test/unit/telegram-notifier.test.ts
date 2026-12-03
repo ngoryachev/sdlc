@@ -108,7 +108,7 @@ describe('TelegramNotifier: an auto-answered review checkpoint', () => {
       id: 't_auto', title: 'Review <PR 7>', initialPrompt: 'p', refinedPrompt: null, repoPath: repo, repoSlug: null,
       baseRemote: 'origin', baseBranch: 'main', branch: 'feature', worktreePath: repo, pipelineName: 'review-pr',
       reviewMode: 'line', postReview: false, approveOnClean: true, autoAnswerReview, status: 'running', totalCostUsd: 0, prUrl: null,
-      prNumber: 7, prAuthor: 'alice', prFeedbackCursor: null, prFeedbackSeen: [], prHeadSha: null, reviewDecision: null, reviewDecisionSha: null,
+      prNumber: 7, prAuthor: 'alice', prFeedbackCursor: null, prFeedbackSeen: [], prHeadSha: null, reviewDecision: null, reviewDecisionSha: null, ownReview: null, ownReviewSha: null,
       modelOverrides: null, jiraKey: null, createdAt: now, updatedAt: now,
     };
     const payload = { kind: 'approve_result', diffStat: '', diff: '', testOutput: null, test: null, review: null, qa: null, commits: [], branch: 'feature',

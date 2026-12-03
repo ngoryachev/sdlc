@@ -23,6 +23,8 @@ table { width:100%; border-collapse: collapse; } th, td { text-align:left; paddi
 .chip { display:inline-block; padding: 1px 8px; border-radius: 10px; font-size: 12px; border:1px solid var(--line); color: var(--muted); }
 .chip.running { color: var(--accent); border-color: var(--accent); } .chip.waiting_hil { color: var(--hil); border-color: var(--hil); } .chip.succeeded, .chip.pr_open, .chip.merged { color: var(--ok); border-color: var(--ok); } .chip.ready { color: var(--warn); border-color: var(--warn); } .chip.closed { color: var(--muted); }
 .chip.approved { color:#fff; background:#15803d; border-color:#15803d; }   /* darker than --ok: white text on the fill stays readable at 12px */
+.chip.comment { color:#fff; background:#475569; border-color:#475569; }   /* a reviewer's own verdict: commented, neither approved nor rejected */
+.chip.reject { color:#fff; background:#b91c1c; border-color:#b91c1c; }    /* a reviewer's own verdict: changes requested */
 .chip.failed, .chip.aborted { color: var(--err); border-color: var(--err); } .chip.paused { color: var(--warn); border-color: var(--warn); }
 .stepper { display:flex; gap:6px; flex-wrap: wrap; } .step { padding: 4px 10px; border-radius: 6px; border: 1px solid var(--line); font-size: 12px; cursor: pointer; }
 .step.running { border-color: var(--accent); color: var(--accent); } .step.succeeded { border-color: var(--ok); color: var(--ok); } .step.failed { border-color: var(--err); color: var(--err); }
