@@ -57,6 +57,28 @@ describe('buildHooks write guard', () => {
   });
 });
 
+describe('buildHooks subagents', () => {
+  const hooks = buildHooks({ cwd: '/wt' });
+  /** What every PreToolUse hook whose matcher covers the tool answers. */
+  const call = async (tool_name: string, tool_input: unknown) => {
+    const covering = hooks.PreToolUse!.filter((m) => new RegExp(`^(?:${m.matcher})$`).test(tool_name)).flatMap((m) => m.hooks);
+    const out = await Promise.all(covering.map((h) => h({ hook_event_name: 'PreToolUse', tool_name, tool_input, tool_use_id: 't', session_id: 's', transcript_path: '', cwd: '/wt' } as never, 't', { signal: new AbortController().signal })));
+    return out.map((o) => (o as { hookSpecificOutput?: Record<string, unknown> }).hookSpecificOutput).filter(Boolean);
+  };
+  it('are launched synchronously, whatever the model asked for; the other fields stay and the permission is not decided here', async () => {
+    const input = { description: 'check x', prompt: 'p', subagent_type: 'Explore', model: 'haiku' };
+    for (const tool of ['Agent', 'Task']) {
+      for (const extra of [{}, { run_in_background: true }]) {
+        expect(await call(tool, { ...input, ...extra })).toEqual([{ hookEventName: 'PreToolUse', updatedInput: { ...input, run_in_background: false } }]);
+      }
+      expect(await call(tool, { ...input, run_in_background: false })).toEqual([]);
+    }
+  });
+  it('a background command stays in the background', async () => {
+    expect(await call('Bash', { command: 'npm run dev', run_in_background: true })).toEqual([]);
+  });
+});
+
 describe('buildHooks reads', () => {
   it('does not confine reads to the worktree: phases may look at other checkouts and copy what they need', () => {
     const matchers = buildHooks({ cwd: '/wt' }).PreToolUse!.map((m) => m.matcher ?? '');

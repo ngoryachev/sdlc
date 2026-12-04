@@ -16,6 +16,16 @@ export class LogBuilder {
     const id = () => `i${this.n++}`;
     switch (m.type) {
       case 'sdlc.meta': this.items.push({ kind: 'meta', id: id(), prompt: String(m.prompt ?? ''), resume: (m.resume as string) ?? null, ts: m.ts as string }); return;
+      case 'sdlc.intermediate_result': {
+        const waiting = (m.waitingFor as string[] | undefined) ?? [];
+        this.items.push({ kind: 'system', id: id(), text: `turn ended, not the final result yet${waiting.length ? ` · waiting for subagents: ${waiting.join(', ')}` : ''}` });
+        return;
+      }
+      case 'sdlc.unfinished_subagents': {
+        const agents = (m.subagents as { description: string; reason: string }[] | undefined) ?? [];
+        this.items.push({ kind: 'system', id: id(), text: `⚠ unfinished subagents: ${agents.map((a) => `${a.description} (${a.reason.replace(/_/g, ' ')})`).join(', ')}` });
+        return;
+      }
       case 'system': if (m.subtype === 'init') this.items.push({ kind: 'system', id: id(), text: `session ${m.session_id} · ${m.model} · ${m.permissionMode}` }); return;
       case 'assistant': {
         const msg = m.message as { content: Array<Record<string, unknown>> };

@@ -4,7 +4,7 @@ import { promisify } from 'node:util';
 const execFileP = promisify(execFile);
 import path from 'node:path';
 import type { CanUseTool } from '@anthropic-ai/claude-agent-sdk';
-import type { AskUserQuestionItem, ClarifyQuestion, HilRequest, HilResponse, ModelOverrides, PhaseRun, PipelineRun, Task, TaskRole, TaskStatus } from '@sdlc/shared';
+import type { AskUserQuestionItem, ClarifyQuestion, HilRequest, HilResponse, ModelOverrides, PhaseRun, PipelineRun, Task, TaskRole, TaskStatus, WithUnfinishedSubagents } from '@sdlc/shared';
 import { ACTIVE_STATUSES, FINISHED_STATUSES, HUMAN_ADDITIONS_HEADING, commentDelivery } from '@sdlc/shared';
 import type { SdlcConfig } from '../config/config.js';
 import { loadRepoConfig, parseDuration } from '../config/config.js';
@@ -1244,6 +1244,8 @@ export class Engine {
     if (this.d.config.recheck_scope !== 'delta' || !head) return '';
     const prev = this.d.store.phaseRunsForRun(run.id).filter((p) => p.phaseName === phaseName && p.headSha && (p.status === 'succeeded' || p.status === 'failed')).at(-1);
     if (!prev?.headSha || prev.headSha === head) return '';
+    // that pass did not cover everything (some of its subagents did not finish), so this one cannot lean on it
+    if ((prev.structuredOutput as WithUnfinishedSubagents | null)?.unfinished_subagents?.length) return '';
     const found = prev.structuredOutput ? `\n\nWhat you reported on that pass:\n\n${JSON.stringify(prev.structuredOutput, null, 2)}` : '';
     return `## Repeat pass: check only what changed
 

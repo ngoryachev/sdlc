@@ -2,6 +2,8 @@ import path from 'node:path';
 import type { HookCallback, HookCallbackMatcher, HookInput, PreToolUseHookInput } from '@anthropic-ai/claude-agent-sdk';
 
 const WRITE_TOOLS = new Set(['Write', 'Edit', 'MultiEdit', 'NotebookEdit']);
+/** The tool that launches a subagent; `Task` is its older name. */
+const AGENT_TOOLS = new Set(['Agent', 'Task']);
 
 export interface HookOptions {
   /** Absolute path of the worktree; writes outside it are always denied. */
@@ -97,6 +99,15 @@ export function buildHooks(opts: HookOptions): Partial<Record<'PreToolUse' | 'Po
     return {};
   };
 
+  // Subagents run in the background by default, and structured output makes the model answer without waiting for them.
+  // No permissionDecision: `disallowed_tools` and the permission mode still decide whether the launch is allowed.
+  const foregroundAgents: HookCallback = async (input: HookInput) => {
+    const i = input as PreToolUseHookInput;
+    const toolInput = (i.tool_input ?? {}) as Record<string, unknown>;
+    if (!AGENT_TOOLS.has(i.tool_name) || toolInput.run_in_background === false) return {};
+    return { hookSpecificOutput: { hookEventName: 'PreToolUse' as const, updatedInput: { ...toolInput, run_in_background: false } } };
+  };
+
   const progress: HookCallback = async (input: HookInput, toolUseID) => {
     const i = input as { tool_name?: string; tool_input?: unknown };
     if (opts.onToolUse && i.tool_name) {
@@ -109,6 +120,7 @@ export function buildHooks(opts: HookOptions): Partial<Record<'PreToolUse' | 'Po
     PreToolUse: [
       { matcher: 'Write|Edit|MultiEdit|NotebookEdit', hooks: [writeGuard] },
       { matcher: 'Bash', hooks: [bashGuard] },
+      { matcher: 'Agent|Task', hooks: [foregroundAgents] },
     ],
     PostToolUse: [{ hooks: [progress] }],
   };

@@ -88,6 +88,7 @@ export const ConfigSchema = z.object({
     phases: z.record(z.string(), z.object({ model: z.string().optional(), effort: z.enum(['low', 'medium', 'high', 'xhigh', 'max']).optional() }).strict()).default({}),
   }).default({ phases: {} }),
   question_timeout: z.string().regex(/^\d+(m|h|d)$/).default('2h'),
+  subagent_timeout: z.string().regex(/^[1-9]\d*(m|h|d)$/).default('30m'),   // how long one subagent of a phase may run before it is stopped; the phase result then names it
   auto_resume_on_restart: z.boolean().default(true),
   cleanup: z.enum(['on_pr', 'on_approve', 'never']).default('never'),   // never: worktrees are removed explicitly (UI button / `sdlc cleanup`)
   pr_feedback_from: z.enum(['collaborators', 'anyone']).default('collaborators'),
