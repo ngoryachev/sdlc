@@ -337,11 +337,11 @@ describe('result gate: the time limit of a subagent', () => {
   });
 
   it('one that ends long after the stop lets the main session go on, and is still named', async () => {
-    const p = play({ ...LIMIT, subagentTimeoutMs: 400 });
+    const p = play({ ...LIMIT, subagentTimeoutMs: 800 });
     p.s.init().assistant().started('y', { background: false });
-    await wait(300);
+    await wait(500);
     p.s.started('x', { background: false });   // within its limit, so the session is not ended when the grace of y is over
-    await wait(200);
+    await wait(550);   // y: limit and grace are over at 860; x: its limit is at 1300
     expect(p.s.stopped).toEqual(['y']);
     p.s.notified('y').toolResult().notified('x').toolResult();
     await wait(200);   // the main session thinks for longer than the grace period
