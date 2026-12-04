@@ -321,6 +321,49 @@ describe('result gate: the time limit of a subagent', () => {
     expect(p.s.killed).toBe(true);
   });
 
+  it('the answer of a parallel subagent is not a reaction to the stop: one that ignores it still does not hang the phase', async () => {
+    // on the live SDK the tool results of subagents launched in one message arrive one by one, while the main session
+    // stays blocked until the last of them
+    for (const status of ['stopped', 'completed'] as const) {
+      const p = play(LIMIT);
+      p.s.onStop = (id) => { if (id === 'x') p.s.notified('x', status).toolResult(); };   // y ignores the stop
+      p.s.init().assistant().started('x', { background: false }).started('y', { background: false });
+      await Promise.race([p.done, wait(1000)]);   // far beyond limit + both graces
+      expect(p.s.stopped).toEqual(['x', 'y']);
+      expect(p.ended(), `x ${status}, y silent`).toBe(true);
+      expect(p.final()).toMatchObject({ subtype: 'error_during_execution' });
+      expect(p.unfinished()).toContainEqual({ description: 'check y', reason: 'timeout' });
+    }
+  });
+
+  it('one that ends long after the stop lets the main session go on, and is still named', async () => {
+    const p = play({ ...LIMIT, subagentTimeoutMs: 400 });
+    p.s.init().assistant().started('y', { background: false });
+    await wait(300);
+    p.s.started('x', { background: false });   // within its limit, so the session is not ended when the grace of y is over
+    await wait(200);
+    expect(p.s.stopped).toEqual(['y']);
+    p.s.notified('y').toolResult().notified('x').toolResult();
+    await wait(200);   // the main session thinks for longer than the grace period
+    expect(p.ended()).toBe(false);
+    p.s.assistant().result('both', { structured: A });
+    await p.done;
+    expect(p.final().result).toBe('both');
+    expect(p.unfinished()).toEqual([{ description: 'check y', reason: 'timeout' }]);
+  });
+
+  it('a nested one that ignores the stop does not block the main session once its launcher has answered', async () => {
+    const p = play(LIMIT);
+    p.s.onStop = (id) => { if (id === 'outer') p.s.notified('outer', 'stopped').toolResult(); };
+    p.s.init().assistant().started('outer', { background: false }).started('inner', { background: false, parent: 'outer' });
+    await wait(250);
+    expect(p.s.stopped).toEqual(['outer', 'inner']);
+    expect(p.ended()).toBe(false);
+    p.s.assistant().result('did it myself', { structured: A });
+    await p.done;
+    expect(p.final().result).toBe('did it myself');
+  });
+
   it('the main session that goes on working after a stop is left alone', async () => {
     const p = play(LIMIT);
     p.s.onStop = (id) => { p.s.notified(id, 'stopped').toolResult(); };

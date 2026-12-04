@@ -186,9 +186,10 @@ class SubagentTracker {
   }
 
   private finish(run: Run, how: Run['ended']): void {
-    if (run.state !== 'live') return;
+    if (run.ended) return;
     run.endedAt = this.now();
     run.ended = how;
+    if (run.state !== 'live') return;   // it ignored the stop for so long that nobody waits for it any more: still a timeout
     if (how === 'completed') run.timedOut = false;   // it made it just before the stop reached it
     // what this subagent did not read before it ended goes to the main session
     for (const r of this.runs.values()) if (r.state === 'answered' && r.to === run.taskId) { r.to = MAIN; r.toolRound = false; }
@@ -237,7 +238,8 @@ class SubagentTracker {
   blocksMain(run: Run): boolean {
     if (run.background) return false;
     const parent = run.parentTaskId ? this.list().filter((r) => r.taskId === run.parentTaskId).at(-1) : undefined;
-    return !parent || parent === run || this.blocksMain(parent);
+    // once its launcher has ended, the main session waits for that one's tool result, not for this run
+    return !parent || parent === run || (!parent.ended && this.blocksMain(parent));
   }
 
   unfinished(): UnfinishedSubagent[] {
@@ -271,7 +273,10 @@ export function runSession(session: GateSession, opts: GateOptions): GatedSessio
   let held: SDKResultMessage | null = null;
   let heldAnswersPrompt = false;
   let heldIsProper = false;
+  /** Any message of the main session, tool results included. */
   let lastMainAt = now();
+  /** A message that shows the model at work: it is not blocked on a tool call. */
+  let lastResponseAt = now();
   let lastResultAt = now();
   let costUsd = 0;
   let turns = 0;
@@ -285,7 +290,7 @@ export function runSession(session: GateSession, opts: GateOptions): GatedSessio
 
   function observe(m: SDKMessage): void {
     if (m.type === 'system') {
-      if (m.subtype === 'init') { inTurn = true; lastMainAt = now(); agents.onTurnStart(); }
+      if (m.subtype === 'init') { inTurn = true; lastMainAt = lastResponseAt = now(); agents.onTurnStart(); }
       else agents.onSystem(m);
       return;
     }
@@ -294,7 +299,7 @@ export function runSession(session: GateSession, opts: GateOptions): GatedSessio
       if (thread === undefined) return;
       if (thread === MAIN) {
         lastMainAt = now();
-        if (m.type === 'assistant') inTurn = true;   // not `user`: one echoed after a result has no turn behind it, and would hold the phase forever
+        if (m.type === 'assistant') { inTurn = true; lastResponseAt = now(); }   // not `user`: one echoed after a result has no turn behind it, and would hold the phase forever
       }
       if (m.type === 'assistant') agents.onAssistant(thread, m.message.id);
       else if (Array.isArray(m.message.content) && m.message.content.some((b) => b.type === 'tool_result')) agents.onToolResults(thread);
@@ -302,7 +307,7 @@ export function runSession(session: GateSession, opts: GateOptions): GatedSessio
     }
     if (m.type === 'result') {
       inTurn = false;
-      lastMainAt = lastResultAt = now();
+      lastMainAt = lastResponseAt = lastResultAt = now();
       costUsd = Math.max(costUsd, m.total_cost_usd ?? 0);   // cumulative; a crash result may carry zero
       turns += m.num_turns ?? 0;
       agents.onResult(m);
@@ -346,8 +351,10 @@ export function runSession(session: GateSession, opts: GateOptions): GatedSessio
     const live = agents.live();
     if (inTurn) {
       // the main session was blocked on a subagent that was stopped, and has not reacted: nothing else can wake it up.
-      // Once it does react it may go on for as long as it needs, like any session without subagents
-      const stopped = agents.list().filter((r) => r.stoppedAt !== null && r.stoppedAt > lastMainAt && agents.blocksMain(r));
+      // Once it does react it may go on for as long as it needs, like any session without subagents. Parallel subagents
+      // return their tool results one by one, so a tool result counts as a reaction only after the stopped one has ended
+      const reacted = (r: Run) => lastResponseAt >= r.stoppedAt! || (r.endedAt !== null && lastMainAt >= r.endedAt);
+      const stopped = agents.list().filter((r) => r.stoppedAt !== null && !reacted(r) && agents.blocksMain(r));
       if (stopped.length && live.every((r) => r.stoppedAt !== null)) {
         const since = Math.max(...agents.list().map((r) => Math.max(r.stoppedAt ?? 0, r.endedAt ?? 0)));
         if (due(since + stopGraceMs)) return { end: held ?? errorResult('the session gave no result after its subagents were stopped at their time limit') };
