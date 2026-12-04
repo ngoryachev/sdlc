@@ -135,10 +135,17 @@ export interface ReviewFinding {
   description: string;
   suggestion?: string;
 }
-export interface ReviewOutput { verdict: 'approve' | 'request_changes'; summary: string; findings: ReviewFinding[] }
+/**
+ * A subagent whose part is missing from the result of a phase, as sdlc itself saw it: stopped at its time limit, cut off by
+ * the end of the session, or finished without a sign that the main session read its answer.
+ */
+export interface UnfinishedSubagent { description: string; reason: 'timeout' | 'session_ended' | 'not_delivered' }
+/** Added by sdlc, never by the model, to the structured output of any phase; absent when every subagent answered and in old records. */
+export interface WithUnfinishedSubagents { unfinished_subagents?: UnfinishedSubagent[] }
+export interface ReviewOutput extends WithUnfinishedSubagents { verdict: 'approve' | 'request_changes'; summary: string; findings: ReviewFinding[] }
 
-export interface TestOutput { verdict: 'pass' | 'fail' | 'skipped'; summary: string; commands: string[]; tests_added: string[]; failures: { title: string; description: string; file?: string; line?: number }[]; notes: string }
-export interface QaOutput { verdict: 'pass' | 'issues' | 'skipped'; summary: string; checks: { name: string; method: string; result: 'ok' | 'failed' | 'not_run' }[]; issues: { severity: 'blocking' | 'should_fix' | 'nit'; title: string; description: string }[] }
+export interface TestOutput extends WithUnfinishedSubagents { verdict: 'pass' | 'fail' | 'skipped'; summary: string; commands: string[]; tests_added: string[]; failures: { title: string; description: string; file?: string; line?: number }[]; notes: string }
+export interface QaOutput extends WithUnfinishedSubagents { verdict: 'pass' | 'issues' | 'skipped'; summary: string; checks: { name: string; method: string; result: 'ok' | 'failed' | 'not_run' }[]; issues: { severity: 'blocking' | 'should_fix' | 'nit'; title: string; description: string }[] }
 
 export interface ClarifyQuestion { question: string; header: string; options?: string[] }
 export interface ClarifyOutput { title?: string; branch?: string; questions: ClarifyQuestion[]; suggestedPrompt: string; assumptions: string[] }

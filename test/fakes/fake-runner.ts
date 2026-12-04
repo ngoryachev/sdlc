@@ -1,9 +1,14 @@
 import type { SDKMessage, SDKResultMessage, SDKSystemMessage } from '@anthropic-ai/claude-agent-sdk';
+import { runSession, type GateOptions } from '../../server/src/claude/result-gate.js';
+import { FakeSession } from './fake-session.js';
 import type { ClaudeRunHandle, ClaudeRunner, ClaudeRunSpec } from '../../server/src/claude/runner.js';
 
 export interface FakeTurn {
+  /** Plays the whole session by hand through the real result gate, instead of `act`. `gate` shortens its delays. */
+  session?: (s: FakeSession, spec: ClaudeRunSpec) => void | Promise<void>;
+  gate?: Partial<GateOptions>;
   /** Called when the phase starts; may write files. Returns the final text and optional structured output. */
-  act: (spec: ClaudeRunSpec, api: { injected: string[] }) => Promise<{ text?: string; structured?: unknown; subtype?: SDKResultMessage['subtype']; /** The API refused the request: the SDK reports it as a "success" result carrying the error text. */ apiError?: string; cost?: number; toolCalls?: { name: string; input: Record<string, unknown> }[] }> | { text?: string; structured?: unknown; subtype?: SDKResultMessage['subtype']; cost?: number; toolCalls?: { name: string; input: Record<string, unknown> }[] };
+  act?: (spec: ClaudeRunSpec, api: { injected: string[] }) => Promise<{ text?: string; structured?: unknown; subtype?: SDKResultMessage['subtype']; /** The API refused the request: the SDK reports it as a "success" result carrying the error text. */ apiError?: string; cost?: number; toolCalls?: { name: string; input: Record<string, unknown> }[] }> | { text?: string; structured?: unknown; subtype?: SDKResultMessage['subtype']; cost?: number; toolCalls?: { name: string; input: Record<string, unknown> }[] };
 }
 
 let sessionCounter = 0;
@@ -20,10 +25,16 @@ export class FakeRunner implements ClaudeRunner {
     const injected: string[] = [];
     const sessionId = spec.resume ?? `fake-session-${++sessionCounter}`;
     const turn = this.script(spec);
+    if (turn.session) {
+      const s = new FakeSession(sessionId);
+      const live = runSession(s, { subagentTimeoutMs: spec.subagentTimeoutMs!, expectsStructured: !!spec.outputSchema, ...turn.gate });
+      void turn.session(s, spec);
+      return { messages: live.messages, inject: (t) => injected.push(t), interrupt: live.interrupt, abort: live.abort };
+    }
     async function* gen(): AsyncGenerator<SDKMessage> {
       const init = { type: 'system', subtype: 'init', session_id: sessionId, model: 'fake', permissionMode: spec.permissionMode, tools: [], cwd: spec.cwd, apiKeySource: 'none', mcp_servers: [], claude_code_version: '0', uuid: 'u', slash_commands: [], output_style: 'default', skills: [], plugins: [] } as unknown as SDKSystemMessage;
       yield init;
-      const r = await turn.act(spec, { injected });
+      const r = await turn.act!(spec, { injected });
       for (const tc of r.toolCalls ?? []) {
         yield { type: 'assistant', uuid: 'a', session_id: sessionId, parent_tool_use_id: null, message: { role: 'assistant', content: [{ type: 'tool_use', id: 'tu', name: tc.name, input: tc.input }] } } as unknown as SDKMessage;
         yield { type: 'user', session_id: sessionId, parent_tool_use_id: null, message: { role: 'user', content: [{ type: 'tool_result', tool_use_id: 'tu', content: 'ok' }] } } as unknown as SDKMessage;

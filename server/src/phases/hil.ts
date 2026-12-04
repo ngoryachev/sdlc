@@ -1,5 +1,5 @@
 import fs from 'node:fs';
-import type { ClarifyOutput, HilDecision, HilKind, HilPayload, HilRequest, HilResponse, PhaseRun, QaOutput, ReviewOutput, TestOutput } from '@sdlc/shared';
+import type { ClarifyOutput, HilDecision, HilKind, HilPayload, HilRequest, HilResponse, PhaseRun, QaOutput, ReviewOutput, TestOutput, WithUnfinishedSubagents } from '@sdlc/shared';
 import { HIL_DECISIONS, defaultFindingActions, defaultReviewEvent } from '@sdlc/shared';
 import type { HilPhaseSpec } from '../pipeline/schema.js';
 import { diffAgainst } from '../git/git.js';
@@ -59,6 +59,9 @@ export class HilPhaseExecutor implements PhaseExecutor<HilPhaseSpec> {
  * A task started by an automation rule with `auto_answer_review` also takes those defaults when they post findings.
  */
 async function autoAnswer(payload: HilPayload, ctx: PhaseContext): Promise<AutoAnswer | null> {
+  // a review some of whose subagents did not finish did not look at everything, however clean it is: its verdict may not
+  // be published unread, and the note about it in the summary is for a human
+  if (payload.kind === 'approve_result' && isIncomplete(payload.review)) return null;
   if (payload.kind === 'approve_result') return (await autoApproveClean(payload, ctx)) ?? (await autoAnswerByRule(payload, ctx));
   if (payload.kind === 'refine_prompt') {
     const clarify = (ctx.tpl.phases as Record<string, { structured?: unknown; status?: string } | undefined>).clarify;
@@ -69,6 +72,8 @@ async function autoAnswer(payload: HilPayload, ctx: PhaseContext): Promise<AutoA
   }
   return null;
 }
+
+const isIncomplete = (o: WithUnfinishedSubagents | null | undefined): boolean => !!o?.unfinished_subagents?.length;
 
 type AutoAnswer = { response: HilResponse; reason: string };
 type ApproveResultPayload = Extract<HilPayload, { kind: 'approve_result' }>;
@@ -167,7 +172,7 @@ function summaryFor(p: HilPayload): string {
   switch (p.kind) {
     case 'refine_prompt': return p.questions.length ? `${p.questions.length} clarifying question(s)` : p.clarifyError ? `clarify failed (${p.clarifyError}); confirm the original prompt` : 'Confirm the prompt';
     case 'approve_plan': return p.summary.slice(0, 200) || 'Plan is ready for review';
-    case 'approve_result': return `${p.commits.length} commit(s); ${p.diffStat.split('\n').pop() ?? ''}${p.test ? `; tests: ${p.test.verdict}` : ''}${p.review ? `; review: ${p.review.verdict}` : ''}${p.qa ? `; qa: ${p.qa.verdict}${p.qa.issues.length ? ` (${p.qa.issues.length} issue(s))` : ''}` : ''}`;
+    case 'approve_result': return `${p.commits.length} commit(s); ${p.diffStat.split('\n').pop() ?? ''}${p.test ? `; tests: ${p.test.verdict}` : ''}${p.review ? `; review: ${p.review.verdict}${isIncomplete(p.review) ? ' (incomplete: some subagents did not finish)' : ''}` : ''}${p.qa ? `; qa: ${p.qa.verdict}${p.qa.issues.length ? ` (${p.qa.issues.length} issue(s))` : ''}` : ''}`;
     case 'pr_feedback': return `${p.comments.length} new comment(s) on the PR`;
     case 'question': return p.questions.map((q) => q.question).join(' / ').slice(0, 200);
     case 'escalation': return `${p.phaseName} failed: ${p.error.slice(0, 160)}`;

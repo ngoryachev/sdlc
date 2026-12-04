@@ -1,7 +1,7 @@
-import type { SDKMessage } from '@anthropic-ai/claude-agent-sdk';
+import { UNFINISHED_REASON, type RunMessage } from './result-gate.js';
 
-/** One-line, human-readable summary of an SDK message for console output. Returns null for noise. */
-export function summarize(m: SDKMessage): string | null {
+/** One-line, human-readable summary of a session message for console output. Returns null for noise. */
+export function summarize(m: RunMessage): string | null {
   switch (m.type) {
     case 'system':
       if (m.subtype === 'init') return `▶ session ${m.session_id} model=${m.model} mode=${m.permissionMode} tools=${m.tools.length}`;
@@ -29,6 +29,10 @@ export function summarize(m: SDKMessage): string | null {
     }
     case 'result':
       return `■ ${m.subtype} turns=${m.num_turns} cost=$${m.total_cost_usd.toFixed(4)} ${m.is_error ? 'ERROR ' + ('errors' in m ? m.errors.join('; ') : '') : ''}`;
+    case 'sdlc.intermediate_result':
+      return `… turn ended, not the final result yet${m.waitingFor.length ? `; waiting for subagents: ${m.waitingFor.join(', ')}` : ''}`;
+    case 'sdlc.unfinished_subagents':
+      return `⚠ unfinished subagents: ${m.subagents.map((s) => `${s.description} (${UNFINISHED_REASON[s.reason]})`).join('; ')}`;
     default:
       return null;
   }

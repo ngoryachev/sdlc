@@ -73,7 +73,7 @@ describe('saveConfig', () => {
       default_pipeline: 'quick', max_parallel_tasks: 3, task_budget_usd: 'off', max_loops: 0,
       recheck_scope: 'full', limits: { phases: 'pipeline' }, merge_method: 'squash',
       models: { default: 'opus', effort: 'max', phases: { review: { model: 'sonnet' } } },
-      question_timeout: '3d', auto_resume_on_restart: false, cleanup: 'on_pr',
+      question_timeout: '3d', subagent_timeout: '2h', auto_resume_on_restart: false, cleanup: 'on_pr',
       pr_feedback_from: 'anyone', env_allow: ['FOO'], git_author: 'Me <m@m>',
       repos: [{ name: 'r', path: '/r', gh_user: 'u' }], pr_sync_interval: 'off',
       server: { host: '0.0.0.0', port: 1234, public_url: 'http://x', token: 'tok', token_in_url: false },
@@ -124,12 +124,19 @@ describe('saveConfig', () => {
     expect(fs.readdirSync(path.dirname(fresh))).toEqual(['config.yaml']);
   });
 
+  it('subagent_timeout: 30m for a file that does not have it; only a positive duration is accepted', () => {
+    expect(loadConfig(setup({ question_timeout: '1h' })).subagent_timeout).toBe('30m');
+    expect(loadConfig(setup({ subagent_timeout: '90m' })).subagent_timeout).toBe('90m');
+    for (const bad of ['0m', 'off', '30', '30s']) expect(() => loadConfig(setup({ subagent_timeout: bad }))).toThrow();
+  });
+
   it('does not put defaults back when the UI saves the settings', async () => {
     vi.stubEnv('SDLC_TELEGRAM_TOKEN', ''); vi.stubEnv('SDLC_TOKEN', '');
     const dir = tmpDir('sdlc-config-put-');
     const configPath = path.join(dir, 'config.yaml');
+    const config = { ...testApp(dir, new FakeRunner(() => ({}))).config, subagent_timeout: '1h' };   // file-only: the form neither shows nor sends it
     const runner = () => new FakeRunner(() => ({ act: () => ({}) }));
-    const app = createApp({ config: testApp(dir, runner()).config, runner: runner(), dbFile: ':memory:', configPath });
+    const app = createApp({ config, runner: runner(), dbFile: ':memory:', configPath });
     const hono = createHttpApp(app);   // generates and persists the access token
     const token = app.config.server.token!;
     const body = { default_pipeline: 'standard', max_parallel_tasks: 10, max_loops: 15, recheck_scope: 'delta', pr_feedback_from: 'collaborators', pr_sync_interval: 'off', task_budget_usd: 100, limits: { phases: 'off' }, merge_method: 'merge', cleanup: 'never', models: { phases: {} } };
@@ -137,6 +144,7 @@ describe('saveConfig', () => {
     expect(res.status).toBe(200);
     const saved = read(configPath);
     expect(saved.limits).toBeUndefined();
+    expect([saved.subagent_timeout, app.config.subagent_timeout]).toEqual(['1h', '1h']);
     expect(saved.max_loops).toBeUndefined();
     expect(saved.task_budget_usd).toBeUndefined();
     expect(saved.config_version).toBe(CONFIG_VERSION);

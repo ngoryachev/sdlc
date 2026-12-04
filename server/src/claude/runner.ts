@@ -1,8 +1,9 @@
 import { query } from '@anthropic-ai/claude-agent-sdk';
 import type {
-  CanUseTool, EffortLevel, Options, PermissionMode, Query, SDKMessage, SDKResultMessage, SDKUserMessage, SettingSource,
+  CanUseTool, EffortLevel, Options, PermissionMode, Query, SDKUserMessage, SettingSource,
 } from '@anthropic-ai/claude-agent-sdk';
 import { buildHooks } from './hooks.js';
+import { DEFAULT_SUBAGENT_TIMEOUT_MS, runSession, type RunMessage } from './result-gate.js';
 import { shellEnv } from './shell-env.js';
 
 export interface ClaudeRunSpec {
@@ -22,14 +23,19 @@ export interface ClaudeRunSpec {
   writeScope?: string[];
   canUseTool?: CanUseTool;
   env?: Record<string, string | undefined>;
+  /** How long one subagent may run from its launch before it is stopped (default 30 minutes). */
+  subagentTimeoutMs?: number;
   includePartialMessages?: boolean;
   onToolUse?: (info: { toolName: string; toolInput: unknown; toolUseId: string }) => void;
   onStderr?: (line: string) => void;
 }
 
 export interface ClaudeRunHandle {
-  /** Every SDK message including the final `result`. Ends after `result`. */
-  messages: AsyncIterable<SDKMessage>;
+  /**
+   * Every SDK message including the final `result`. Ends after `result`, which comes once every subagent has answered
+   * (see result-gate.ts); the results before it arrive as `sdlc.intermediate_result`.
+   */
+  messages: AsyncIterable<RunMessage>;
   /** Queue a user message; it arrives after the current turn. */
   inject(text: string): void;
   /** Graceful stop: current tool finishes, SDK yields a result. */
@@ -206,39 +212,19 @@ export class SdkClaudeRunner implements ClaudeRunner {
 
     const q: Query = query({ prompt: input, options });
 
-    async function* messages(): AsyncGenerator<SDKMessage> {
-      let gotResult = false;
-      try {
-        for await (const m of q) {
-          if (m.type === 'result') {
-            gotResult = true;
-            input.close();
-            yield m;
-            break;
-          }
-          yield m;
-        }
-      } catch (err) {
-        if (!gotResult) {
-          const synthetic = {
-            type: 'result', subtype: 'error_during_execution', is_error: true,
-            session_id: '', uuid: '', duration_ms: 0, duration_api_ms: 0, num_turns: 0, stop_reason: null,
-            total_cost_usd: 0, usage: {} as never, modelUsage: {}, permission_denials: [],
-            errors: [err instanceof Error ? err.message : String(err)],
-          } as unknown as SDKResultMessage;
-          yield synthetic;
-        }
-        // errors after the result are the SDK re-throwing the error-result; swallow
-      } finally {
-        input.close();
-      }
-    }
+    const live = runSession({
+      messages: q,
+      stopTask: (id) => q.stopTask(id),
+      interrupt: () => q.interrupt(),
+      endInput: () => input.close(),
+      kill: () => { abortController.abort(); input.close(); },
+    }, { subagentTimeoutMs: spec.subagentTimeoutMs ?? DEFAULT_SUBAGENT_TIMEOUT_MS, expectsStructured: !!spec.outputSchema });
 
     return {
-      messages: messages(),
+      messages: live.messages,
       inject: (text) => input.push(userMessage(text)),
-      interrupt: async () => { await q.interrupt(); },
-      abort: () => { abortController.abort(); input.close(); },
+      interrupt: live.interrupt,
+      abort: live.abort,
     };
   }
 }

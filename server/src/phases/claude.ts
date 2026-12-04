@@ -1,6 +1,6 @@
 import fs from 'node:fs';
 import path from 'node:path';
-import type { EffortLevel, ModelOverrides, PhaseRun } from '@sdlc/shared';
+import type { EffortLevel, ModelOverrides, PhaseRun, UnfinishedSubagent } from '@sdlc/shared';
 import type { SDKResultMessage } from '@anthropic-ai/claude-agent-sdk';
 import type { ClaudePhaseSpec } from '../pipeline/schema.js';
 import { renderTemplate } from '../pipeline/template.js';
@@ -9,6 +9,8 @@ import { loadPipeline, resolvePipelineFile, type LoadedPipeline } from '../pipel
 import { TranscriptWriter } from '../claude/transcript.js';
 import { toolSummary } from '../claude/render.js';
 import type { ClaudeRunSpec } from '../claude/runner.js';
+import { UNFINISHED_REASON } from '../claude/result-gate.js';
+import { parseDuration } from '../config/config.js';
 import { CatchUpConflict } from '../git/git.js';
 import { nowIso } from '../store/ids.js';
 import type { PhaseContext, PhaseExecutor, PhaseOutcome } from './executor.js';
@@ -89,6 +91,7 @@ export class ClaudePhaseExecutor implements PhaseExecutor<ClaudePhaseSpec> {
       writeScope: phase.write_scope,
       canUseTool: ctx.canUseTool?.(pr),
       env: repoFileEnvFor(ctx, pr),
+      subagentTimeoutMs: parseDuration(config.subagent_timeout),
       onToolUse: ({ toolName, toolInput }) => events.emit('phase.progress', { phaseRunId: pr.id, toolName, summary: toolSummary(toolName, (toolInput ?? {}) as Record<string, unknown>) }, { taskId: task.id, phaseRunId: pr.id }),
       onStderr: (l) => { if (l.trim()) events.emit('engine.warning', { taskId: task.id, message: `[claude stderr] ${l.trim().slice(0, 500)}` }, { taskId: task.id, phaseRunId: pr.id }); },
     };
@@ -99,12 +102,14 @@ export class ClaudePhaseExecutor implements PhaseExecutor<ClaudePhaseSpec> {
     const handle = ctx.runner.start(runSpec);
     ctx.registerHandle(handle);
     let result: SDKResultMessage | null = null;
+    let unfinished: UnfinishedSubagent[] = [];
     let line = 0;
     try {
       for await (const m of handle.messages) {
         line = tw.write(m);
         events.message({ taskId: task.id, phaseRunId: pr.id, line, sdk: m });
         if (m.type === 'system' && m.subtype === 'init' && !pr.sessionId) { pr.sessionId = m.session_id; ctx.persistPhase(pr); }
+        if (m.type === 'sdlc.unfinished_subagents') unfinished = m.subagents;
         if (m.type === 'result') result = m;
       }
     } finally {
@@ -121,17 +126,17 @@ export class ClaudePhaseExecutor implements PhaseExecutor<ClaudePhaseSpec> {
     // An API error (an unsupported model, a bad request) arrives as a "success" result whose text is the error message:
     // the turn ended normally from the SDK's point of view. Taken at face value the phase would pass having done nothing.
     if (result.subtype === 'success' && (result.is_error || (result as { terminal_reason?: string }).terminal_reason === 'api_error')) {
-      pr.error = result.result?.trim() || 'the API returned an error';
+      pr.error = withUnfinishedNote(result.result?.trim() || 'the API returned an error', unfinished);
       return { kind: 'failed', error: pr.error };
     }
     if (result.subtype === 'success') {
-      pr.resultText = result.result;
-      pr.structuredOutput = normalizeVerdict(normalizeStrings(result.structured_output ?? null));
+      pr.resultText = withUnfinishedNote(result.result, unfinished);
+      pr.structuredOutput = markUnfinished(normalizeVerdict(normalizeStrings(result.structured_output ?? null)), unfinished);
       if (result.terminal_reason === 'aborted_streaming' || result.terminal_reason === 'aborted_tools') {
         return ctx.abortRequested ? { kind: 'aborted' } : { kind: 'paused', reason: 'interrupted' };
       }
     } else {
-      pr.error = result.errors?.join('; ') || result.subtype;
+      pr.error = withUnfinishedNote(result.errors?.join('; ') || result.subtype, unfinished);
       return { kind: 'failed', error: pr.error };
     }
 
@@ -181,6 +186,22 @@ export function normalizeVerdict<T>(v: T): T {
   if (severities.some((s) => typeof s === 'string' && GATING_SEVERITIES.includes(s))) return (o.verdict === gate ? v : { ...o, verdict: gate }) as T;
   if (o.verdict === gate && severities.length) return { ...o, verdict: ok } as T;
   return v;
+}
+
+/**
+ * sdlc names the subagents whose part is missing itself, whatever the model wrote. The text goes where the human and the
+ * next phases read; the list is what the code decides on (see `autoAnswer` in hil.ts). The verdict is the model's.
+ */
+function withUnfinishedNote(text: string, unfinished: UnfinishedSubagent[]): string {
+  if (!unfinished.length) return text;
+  const items = unfinished.map((s) => `- ${s.description.replace(/\s+/g, ' ').trim().slice(0, 200) || 'unnamed subagent'}: ${UNFINISHED_REASON[s.reason]}`);
+  return `${text}\n\nsdlc: this result is incomplete. The parts given to these subagents count as not checked:\n${items.join('\n')}`.trimStart();
+}
+
+function markUnfinished<T>(v: T, unfinished: UnfinishedSubagent[]): T {
+  if (!unfinished.length || !v || typeof v !== 'object' || Array.isArray(v)) return v;
+  const { summary } = v as { summary?: unknown };
+  return { ...v, ...(typeof summary === 'string' ? { summary: withUnfinishedNote(summary, unfinished) } : {}), unfinished_subagents: unfinished };
 }
 
 /** Models sometimes emit literal "\\n" inside JSON strings; turn them into real newlines when the string has none. */
