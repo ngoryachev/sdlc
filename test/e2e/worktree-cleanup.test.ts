@@ -168,3 +168,82 @@ describe('worktree cleanup at the end of a pipeline', () => {
     expect(fs.existsSync(path.join(task.worktreePath, '.git'))).toBe(true);
   });
 });
+
+describe('worktree cleanup: edge cases around the policy', () => {
+  it('cleanup on_pr: a failed task keeps its worktree', async () => {
+    const dir = tmpDir('sdlc-wtfailed-');
+    const { repo } = makeRemoteRepo(dir);
+    const app = testApp(dir, new FakeRunner(() => ({ act: () => ({ apiError: 'API Error: 400 boom' }) })), { cleanup: 'on_pr' });
+    const events: SdlcEvent[] = [];
+    app.events.on((e) => { if (e.type === 'task.worktree') events.push(e); });
+    const task = await app.engine.createTask({ prompt: 'x', repoPath: repo, pipeline: 'auto', baseRemote: 'origin', baseBranch: 'main' });
+    await app.engine.advance(task.id);
+    await app.engine.settled(task.id);
+    await tick(300);
+    expect(app.store.getTask(task.id)!.status).toBe('failed');
+    expect(fs.existsSync(path.join(task.worktreePath, '.git'))).toBe(true);
+    expect(worktreeEvents(events)).toEqual([]);
+  });
+
+  it('cleanup never: abort of an idle pr_open task keeps its worktree', async () => {
+    const { app, events, task } = await prOpenTask('sdlc-wtabort-never-', 'never');
+    await app.engine.abort(task.id);
+    await tick(300);
+    expect(app.store.getTask(task.id)!.status).toBe('aborted');
+    expect(fs.existsSync(path.join(task.worktreePath, '.git'))).toBe(true);
+    expect(fs.readFileSync(path.join(task.worktreePath, '.sdlc/plan.md'), 'utf8')).toBe(PLAN);
+    expect(worktreeEvents(events)).toEqual([]);
+  });
+
+  it('cleanup on_pr: abort while a PR feedback checkpoint is open removes the worktree, the branch stays', async () => {
+    const { repo, gh, app, events, task } = await prOpenTask('sdlc-wtabort-fb-', 'on_pr');
+    gh.comment(1, { body: 'Please rename two to 2' });
+    const r = await app.engine.pollPrFeedback(task.id);
+    expect(r.new).toBe(1);
+    expect(app.store.getTask(task.id)!.status).toBe('waiting_hil');
+    await app.engine.abort(task.id);
+    await tick(300);
+    expect(app.store.getTask(task.id)!.status).toBe('aborted');
+    expect(fs.existsSync(task.worktreePath)).toBe(false);
+    expect(localHas(repo, task.branch)).toBe(true);
+    expect(worktreeEvents(events)).toEqual([{ taskId: task.id, action: 'removed', branchDeleted: false }]);
+  });
+
+  it.each(['on_pr', 'never'])('cleanup %s: PR closed on GitHub while a PR feedback checkpoint is open: closed, worktree removed once, branch kept', async (cleanup) => {
+    const { repo, gh, app, events, task } = await prOpenTask(`sdlc-wtclosed-fb-${cleanup}-`, cleanup);
+    gh.comment(1, { body: 'Please rename two to 2' });
+    const r = await app.engine.pollPrFeedback(task.id);
+    expect(r.new).toBe(1);
+    await gh.prClose(repo, 1);
+    const s = await app.engine.syncTasks();
+    expect([s.errors, s.changes.map((c) => c.change)]).toEqual([[], ['closed (on GitHub)']]);
+    expect(app.store.getTask(task.id)!.status).toBe('closed');
+    expect(app.store.openHilForTask(task.id)).toEqual([]);
+    expect(fs.existsSync(task.worktreePath)).toBe(false);
+    expect(localHas(repo, task.branch)).toBe(true);
+    expect(worktreeEvents(events)).toEqual([{ taskId: task.id, action: 'removed', branchDeleted: false }]);
+    expect((await app.engine.syncTasks()).changes).toEqual([]);
+  });
+
+  it('cleanup on_pr: a PR closed on GitHub whose worktree was already removed by hand emits no worktree event', async () => {
+    const { repo, gh, app, events, task } = await prOpenTask('sdlc-wtclosed-gone-', 'on_pr');
+    await app.engine.removeTaskWorktree(task.id);
+    expect(fs.existsSync(task.worktreePath)).toBe(false);
+    events.length = 0;
+    await gh.prClose(repo, 1);
+    expect(await app.engine.pollPrFeedback(task.id)).toEqual({ new: 0, state: 'CLOSED' });
+    expect(app.store.getTask(task.id)!.status).toBe('closed');
+    expect(localHas(repo, task.branch)).toBe(true);
+    expect(worktreeEvents(events)).toEqual([]);
+  });
+
+  it('cleanup on_pr: PR merged on GitHub, seen by the feedback poll, removes the worktree and the local branch', async () => {
+    const { repo, gh, app, events, task } = await prOpenTask('sdlc-wtmerged-br-', 'on_pr');
+    await gh.prMerge(repo, 1, 'merge');
+    expect(await app.engine.pollPrFeedback(task.id)).toEqual({ new: 0, state: 'MERGED' });
+    expect(app.store.getTask(task.id)!.status).toBe('merged');
+    expect(fs.existsSync(task.worktreePath)).toBe(false);
+    expect(localHas(repo, task.branch)).toBe(false);
+    expect(worktreeEvents(events)).toEqual([{ taskId: task.id, action: 'removed', branchDeleted: true }]);
+  });
+});
