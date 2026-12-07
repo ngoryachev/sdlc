@@ -3,6 +3,7 @@ import { Link } from 'wouter';
 import type { ModelOverrides, TranslateLang } from '@sdlc/shared';
 import { TRANSLATE_LANGS, TRANSLATE_LANG_NAMES } from '@sdlc/shared';
 import { api, type Automation, type AutomationRow, type Config, type GhAccount, type LedgerEntry, type ModelChoice, type PipelineInfo, type RepoFileMeta } from '../lib/api.js';
+import { mergeAutomation } from '../lib/automationForm.js';
 import { suggestLogins } from '../lib/logins.js';
 import { useStore } from '../lib/store.js';
 import { EFFORTS, ModelPicker } from '../components/ModelPicker.js';
@@ -210,6 +211,9 @@ function AutomationsCard({ repos, pipelines }: { repos: string[]; pipelines: Pip
     if (!confirm(`Delete the automation "${r.name}"? The tasks it started stay, and so does its record of pull requests it already fired for.`)) return;
     void run(() => api.deleteAutomation(r.name), `${r.name} deleted`).then((ok) => { if (ok && editing?.rule.name === r.name) setEditing(null); });
   };
+  /** The rule as saved now, for the form to rebase onto: the table's toggle may change it while the form is open. */
+  const latestRow = editing && !editing.isNew ? rules?.find((r) => r.name === editing.rule.name) : undefined;
+  const latest = latestRow ? strip(latestRow) : undefined;
   const save = async (rule: Automation, isNew: boolean) => {
     const ok = await run(() => (isNew ? api.createAutomation(rule) : api.updateAutomation(rule.name, fields(rule))), `${rule.name} saved`);
     if (ok) setEditing(null);
@@ -237,7 +241,7 @@ function AutomationsCard({ repos, pipelines }: { repos: string[]; pipelines: Pip
         {rules === null && <tr><td colSpan={7} className="muted">loading…</td></tr>}
       </tbody></table>
       {editing
-        ? <AutomationForm key={editing.isNew ? '(new)' : editing.rule.name} initial={editing.rule} isNew={editing.isNew} repos={repos} pipelines={pipelines} busy={busy} onSave={(rule) => void save(rule, editing.isNew)} onCancel={() => setEditing(null)} />
+        ? <AutomationForm key={editing.isNew ? '(new)' : editing.rule.name} initial={editing.rule} latest={latest} isNew={editing.isNew} repos={repos} pipelines={pipelines} busy={busy} onSave={(rule) => void save(rule, editing.isNew)} onCancel={() => setEditing(null)} />
         : <div className="row" style={{ marginTop: 10 }}><button style={{ width: 'auto' }} onClick={() => setEditing({ rule: NEW_RULE, isNew: true })}>Add a rule</button></div>}
     </div>
   );
@@ -359,8 +363,21 @@ function useAuthorSuggestions(ticked: string[], configured: string[], chosen: st
   };
 }
 
-function AutomationForm({ initial, isNew, repos, pipelines, busy, onSave, onCancel }: { initial: Automation; isNew: boolean; repos: string[]; pipelines: PipelineInfo[]; busy: boolean; onSave: (rule: Automation) => void; onCancel: () => void }) {
+/**
+ * `latest` is the rule as saved now (undefined for a new rule, or one deleted meanwhile). The form keeps the saved rule it
+ * last synced with as `base`: when `latest` changes (the table's on/off toggle), the fields the form has not changed
+ * follow it, and Save sends the same merge, so a stale value never overwrites a change made outside the form.
+ */
+function AutomationForm({ initial, latest, isNew, repos, pipelines, busy, onSave, onCancel }: { initial: Automation; latest?: Automation; isNew: boolean; repos: string[]; pipelines: PipelineInfo[]; busy: boolean; onSave: (rule: Automation) => void; onCancel: () => void }) {
   const [rule, setRule] = useState<Automation>(initial);
+  const [base, setBase] = useState<Automation>(initial);
+  const latestKey = latest ? JSON.stringify(latest) : '';
+  useEffect(() => {
+    if (!latest || latestKey === JSON.stringify(base)) return;
+    setRule((d) => mergeAutomation(base, d, latest));
+    setBase(latest);
+  }, [latestKey]);
+  const submit = () => { const d = { ...rule, name: rule.name.trim() }; onSave(latest ? mergeAutomation(base, d, latest) : d); };
   // a repository the rule names but the config no longer has stays visible, so it can be unticked
   const repoChoices = [...repos, ...rule.repos.filter((x) => !repos.includes(x))];
   const problem = !rule.name.trim() ? 'give the rule a name' : !rule.repos.length ? 'pick at least one repository' : !rule.where.authors.length ? 'add at least one author' : null;
@@ -380,6 +397,7 @@ function AutomationForm({ initial, isNew, repos, pipelines, busy, onSave, onCanc
             <label key={x} className="small" style={{ display: 'block' }}><input type="checkbox" style={{ width: 'auto' }} checked={rule.repos.includes(x)} onChange={(e) => setRule({ ...rule, repos: e.target.checked ? [...rule.repos, x] : rule.repos.filter((y) => y !== x) })} /> {x}{!repos.includes(x) && <span className="muted"> (not configured)</span>}</label>
           ))}
           {repoChoices.length === 0 && <div className="small muted">no repositories registered</div>}
+          <label className="small" style={label}><input type="checkbox" style={{ width: 'auto' }} checked={rule.enabled} onChange={(e) => setRule({ ...rule, enabled: e.target.checked })} /> enabled (the rule runs on every polling tick)</label>
         </div>
         <div>
           <label className="small muted">Authors (GitHub logins; Enter or a comma adds one)</label>
@@ -399,7 +417,7 @@ function AutomationForm({ initial, isNew, repos, pipelines, busy, onSave, onCanc
         </div>
       </div>
       <div className="row" style={{ marginTop: 10 }}>
-        <button className="primary" style={{ width: 'auto' }} disabled={busy || !!problem} title={problem ?? ''} onClick={() => onSave({ ...rule, name: rule.name.trim() })}>{isNew ? 'Create' : 'Save'}</button>
+        <button className="primary" style={{ width: 'auto' }} disabled={busy || !!problem} title={problem ?? ''} onClick={submit}>{isNew ? 'Create' : 'Save'}</button>
         <button style={{ width: 'auto' }} disabled={busy} onClick={onCancel}>Cancel</button>
         {problem && <span className="small muted">{problem}</span>}
       </div>
