@@ -90,7 +90,7 @@ export const ConfigSchema = z.object({
   question_timeout: z.string().regex(/^\d+(m|h|d)$/).default('2h'),
   subagent_timeout: z.string().regex(/^[1-9]\d*(m|h|d)$/).default('30m'),   // how long one subagent of a phase may run before it is stopped; the phase result then names it
   auto_resume_on_restart: z.boolean().default(true),
-  cleanup: z.enum(['on_pr', 'on_approve', 'never']).default('never'),   // never: worktrees are removed explicitly (UI button / `sdlc cleanup`)
+  cleanup: z.enum(['on_pr', 'on_approve', 'never']).default('never'),   // never: no automatic removal when a pipeline ends (UI button / `sdlc cleanup`); on_pr (on_approve is a legacy synonym): also after Abort. A merge or a PR closed on GitHub removes the worktree whatever the policy; pr_open, succeeded and failed tasks keep theirs
   pr_feedback_from: z.enum(['collaborators', 'anyone']).default('collaborators'),
   env_allow: z.array(z.string()).default([]),
   git_author: z.string().default('SDLC <sdlc@local>'),

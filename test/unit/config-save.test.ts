@@ -124,6 +124,39 @@ describe('saveConfig', () => {
     expect(fs.readdirSync(path.dirname(fresh))).toEqual(['config.yaml']);
   });
 
+  it('cleanup: on_pr and the legacy on_approve load as written; a file without it is never', () => {
+    vi.stubEnv('SDLC_TELEGRAM_TOKEN', ''); vi.stubEnv('SDLC_TOKEN', '');
+    expect(loadConfig(setup({})).cleanup).toBe('never');
+    for (const v of ['on_pr', 'on_approve', 'never'] as const) {
+      const configPath = setup({ cleanup: v });
+      expect(loadConfig(configPath).cleanup).toBe(v);
+      saveConfig(loadConfig(configPath), configPath);
+      expect(loadConfig(configPath).cleanup).toBe(v);
+    }
+    expect(() => loadConfig(setup({ cleanup: 'always' }))).toThrow();
+  });
+
+  it('PUT /config accepts cleanup on_pr and on_approve, GET returns what was stored', async () => {
+    vi.stubEnv('SDLC_TELEGRAM_TOKEN', ''); vi.stubEnv('SDLC_TOKEN', '');
+    const dir = tmpDir('sdlc-config-cleanup-');
+    const configPath = path.join(dir, 'config.yaml');
+    const app = createApp({ config: testApp(dir, new FakeRunner(() => ({}))).config, runner: new FakeRunner(() => ({ act: () => ({}) })), dbFile: ':memory:', configPath });
+    const hono = createHttpApp(app);
+    const headers = { 'content-type': 'application/json', authorization: `Bearer ${app.config.server.token!}` };
+    for (const cleanup of ['on_pr', 'on_approve', 'never']) {
+      const res = await hono.request('/api/config', { method: 'PUT', headers, body: JSON.stringify({ cleanup }) });
+      expect(res.status).toBe(200);
+      expect(((await res.json()) as { cleanup: string }).cleanup).toBe(cleanup);
+      expect(app.config.cleanup).toBe(cleanup);
+      const got = await hono.request('/api/config', { headers });
+      expect(((await got.json()) as { cleanup: string }).cleanup).toBe(cleanup);
+      expect(read(configPath).cleanup).toBe(cleanup === 'never' ? undefined : cleanup);   // the default is not written
+    }
+    const bad = await hono.request('/api/config', { method: 'PUT', headers, body: JSON.stringify({ cleanup: 'always' }) });
+    expect(bad.status).toBeGreaterThanOrEqual(400);
+    expect(app.config.cleanup).toBe('never');
+  });
+
   it('subagent_timeout: 30m for a file that does not have it; only a positive duration is accepted', () => {
     expect(loadConfig(setup({ question_timeout: '1h' })).subagent_timeout).toBe('30m');
     expect(loadConfig(setup({ subagent_timeout: '90m' })).subagent_timeout).toBe('90m');
