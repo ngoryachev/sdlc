@@ -363,7 +363,7 @@ export class Engine {
         if (ACTIVE_STATUSES.includes(fresh.status) || fresh.status === 'failed') return this.finishFromTerminalPr(fresh, pr.state, auth);
         if (fresh.status !== 'pr_open') return null;
         if (pr.state === 'MERGED') { await this.markMerged(fresh, auth); return 'merged (on GitHub)'; }
-        this.setTaskStatus(fresh, 'closed'); return 'closed (on GitHub)';
+        await this.closeFromGitHub(fresh); return 'closed (on GitHub)';
       }
       if (t.status === 'waiting_hil') return this.syncStaleCheckpoint(t, pr, auth);
       if (t.status !== 'pr_open') return null;
@@ -541,12 +541,21 @@ export class Engine {
     const task = store.getTask(t.id);   // the phase wrote while we waited for it
     if (!task || FINISHED_STATUSES.includes(task.status)) return null;
     if (state === 'MERGED') { await this.markMerged(task, auth); return 'merged (on GitHub)'; }
-    const wt = await removeWorktree(task.repoPath, task.worktreePath, task.branch).catch(() => ({ removed: false }));
-    if (wt.removed) this.d.events.emit('task.worktree', { taskId: task.id, action: 'removed', branchDeleted: false }, { taskId: task.id });
     const run = store.latestRunForTask(task.id);
     if (run && !['succeeded', 'failed', 'aborted'].includes(run.status)) { run.status = 'aborted'; this.saveRun(run); }
-    this.setTaskStatus(task, 'closed');
+    await this.closeFromGitHub(task);
     return 'closed (on GitHub)';
+  }
+
+  /**
+   * The pull request of a task was closed on GitHub without merging: the worktree goes (whatever the `cleanup`
+   * policy, as with `closeTask`), the local branch stays because it is all that is left of the work, and the task
+   * ends `closed`. Uncommitted changes in the worktree are lost.
+   */
+  private async closeFromGitHub(task: Task): Promise<void> {
+    const wt = await removeWorktree(task.repoPath, task.worktreePath, task.branch).catch(() => ({ removed: false }));
+    if (wt.removed) this.d.events.emit('task.worktree', { taskId: task.id, action: 'removed', branchDeleted: false }, { taskId: task.id });
+    this.setTaskStatus(task, 'closed');
   }
 
   /**
@@ -1138,7 +1147,7 @@ export class Engine {
     const auth = await this.d.accounts.forRepo(task.repoPath);
     const fb = await this.d.github.prFeedback(task.repoPath, task.prNumber, auth);
     if (fb.state === 'MERGED') { await this.markMerged(task, auth); return { new: 0, state: fb.state }; }
-    if (fb.state === 'CLOSED') { this.setTaskStatus(task, 'closed'); return { new: 0, state: fb.state }; }
+    if (fb.state === 'CLOSED') { await this.closeFromGitHub(task); return { new: 0, state: fb.state }; }
     this.migratePrFeedbackCursor(task, fb.comments);
     // by id, not by position: GitHub's order shifts (inline comments of a pending review predate the review, deletions)
     const seen = new Set(task.prFeedbackSeen);
@@ -1423,14 +1432,23 @@ You already went over this branch at commit \`${prev.headSha.slice(0, 12)}\`. Si
     this.abortFlags.delete(task.id); this.pauseFlags.delete(task.id); this.pendingInject.delete(task.id);
     const final: TaskStatus = status === 'succeeded' && task.prUrl ? 'pr_open' : status;
     this.setTaskStatus(task, final);
-    void this.cleanup(task, status);
+    // only an aborted task loses its worktree here (see `cleanup`); `pr_open` keeps it for PR feedback rounds
+    void this.cleanup(task, final);
   }
-  /** Automatic cleanup runs only with `cleanup: on_pr|on_approve`; the default (`never`) leaves worktrees for an explicit `removeTaskWorktree`. */
-  private async cleanup(task: Task, status: 'succeeded' | 'failed' | 'aborted') {
+  /**
+   * Automatic worktree removal when a task's pipeline ends. Policy `never` (default): nothing is removed
+   * automatically; worktrees go through `removeTaskWorktree` (UI button / `sdlc cleanup`), Land or Close.
+   * `on_pr` and `on_approve` are synonyms (`on_approve` is legacy): the worktree is removed after Abort here, and
+   * after a merge (`cleanupDelivered`) and a PR closed on GitHub (`closeFromGitHub`) — those two run whatever the
+   * policy. A task that ends `pr_open`, `succeeded` (ready to land) or `failed` keeps its worktree: the untracked
+   * `.sdlc/plan.md` lives there, and PR feedback rounds, Land and retries need it.
+   */
+  private async cleanup(task: Task, final: TaskStatus) {
     const policy = this.d.config.cleanup;
-    if (policy === 'never') return;
-    if (status === 'failed') return;
-    try { await this.dropWorktree(task, status === 'aborted'); }
+    // the single switch for which final statuses are auto-cleaned (`succeeded` is kept until the owner decides)
+    const autoCleanupOnFinish = (s: TaskStatus) => s === 'aborted';
+    if (policy === 'never' || !autoCleanupOnFinish(final)) return;
+    try { await this.dropWorktree(task, final === 'aborted'); }
     catch (e) { this.d.events.emit('engine.warning', { taskId: task.id, message: `cleanup failed: ${e instanceof Error ? e.message : String(e)}` }, { taskId: task.id }); }
   }
 

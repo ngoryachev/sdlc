@@ -52,7 +52,7 @@ task_budget_usd: 100       # or off; overall cap per task, checked before each C
 subagent_timeout: 30m      # how long one subagent of a phase may run (m | h | d) before sdlc stops it; the phase result then says its part was not checked
 merge_method: merge        # merge | squash | rebase, used by Land
 models: { default: opus, effort: high, phases: { review: { model: sonnet } } }   # also editable in the UI (Settings)
-cleanup: never            # never (default: remove explicitly, UI button or `sdlc cleanup`) | on_pr | on_approve
+cleanup: never            # never (default: remove explicitly, UI button or `sdlc cleanup`) | on_pr (also after Abort; on_approve is a legacy synonym). Merged or closed PRs always remove the worktree (the branch of a closed PR stays); an open PR or a ready-to-land task keeps it
 repos:
   - name: shop
     path: /home/me/Develop/shop
