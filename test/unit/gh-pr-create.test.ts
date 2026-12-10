@@ -28,9 +28,11 @@ describe('GhCli.prCreate', () => {
   beforeEach(() => {
     dir = tmpDir('sdlc-gh-pr-');
     fs.writeFileSync(path.join(dir, 'log'), '');
+    fs.writeFileSync(path.join(dir, 'tokens'), '');
     fs.writeFileSync(path.join(dir, 'gh'), `#!/bin/sh
 D='${dir}'
 echo "$*" >> "$D/log"
+echo "$1 $2 \${GH_TOKEN:-none}" >> "$D/tokens"
 prev=''
 for a in "$@"; do [ "$prev" = '--input' ] && cp "$a" "$D/input.json"; prev="$a"; done
 if [ "$1" = pr ]; then key="pr-$2"; else key="$1"; fi
@@ -160,5 +162,37 @@ cat "$D/$key"
     expect(err!.message).toBe(`gh pr create --head failed: ${GRAPHQL}`);
     expect(log().map((l) => l.split(' ').slice(0, 2).join(' '))).toEqual(['repo view', 'pr create']);
     expect(calls('pr create')[0]).not.toContain('--repo');
+  });
+  it('runs every gh call of the fallback with the repository token', async () => {
+    nonFork();
+    failWith('pr-create', GRAPHQL);
+    answer('pr-list', '[]');
+    answer('api', JSON.stringify({ html_url: 'https://github.com/me/app/pull/7', number: 7 }));
+    await create();
+    const tokens = fs.readFileSync(path.join(dir, 'tokens'), 'utf8').split('\n').filter(Boolean);
+    expect(tokens.map((l) => l.split(' ').slice(0, 2).join(' '))).toEqual(['repo view', 'pr create', 'pr list', 'api repos/me/app/pulls']);
+    for (const l of tokens) expect(l.endsWith(' tok')).toBe(true);
+  });
+
+  it('sends draft: false over REST for a ready PR, and drops the body file in every case', async () => {
+    nonFork();
+    failWith('pr-create', GRAPHQL);
+    answer('pr-list', '[]');
+    answer('api', JSON.stringify({ html_url: 'https://github.com/me/app/pull/7', number: 7 }));
+    await new GhCli().prCreate({ cwd: dir, ...PR, draft: false }, AUTH);
+    expect(calls('pr create')[0]).not.toContain('--draft');
+    expect(input()).toEqual({ title: PR.title, head: 'feat', base: 'main', body: PR.body, draft: false });
+    const bodyFile = /--body-file (\S+)/.exec(calls('pr create')[0])![1];
+    expect(fs.existsSync(bodyFile)).toBe(false);
+  });
+
+  it('treats an unparsable gh pr list answer as a fallback failure and does not POST', async () => {
+    nonFork();
+    failWith('pr-create', GRAPHQL);
+    answer('pr-list', 'not json');
+    answer('api', JSON.stringify({ html_url: 'https://github.com/me/app/pull/7', number: 7 }));
+    const err = await create().then(() => null, (e: Error) => e);
+    expect(err!.message).toMatch(/^REST fallback failed: .*GraphQL/s);
+    expect(calls('api')).toEqual([]);
   });
 });
