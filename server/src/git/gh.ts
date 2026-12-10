@@ -133,6 +133,20 @@ export class TtlCache<V> {
   drop(key?: string) { if (key === undefined) this.m.clear(); else this.m.delete(key); }
 }
 
+/**
+ * Where a PR from `branch` is opened: `repo` is the parent for a fork (null when the repository is unknown), `head` is
+ * `owner:branch` for a fork, and `owner` is the owner of the repository the branch lives in.
+ */
+function prTarget(info: { slug: string; parent: string | null } | null, branch: string): { repo: string | null; head: string; owner: string | null } {
+  const owner = info?.slug.split('/')[0] ?? null;
+  return { repo: info ? info.parent ?? info.slug : null, head: info?.parent ? `${owner}:${branch}` : branch, owner };
+}
+
+function prNumber(url: string): number {
+  const m = /\/pull\/(\d+)/.exec(url);
+  return m ? Number(m[1]) : 0;
+}
+
 /** `gh`-backed GitHub. Every call runs with the token of the account chosen for the repository. */
 export class GhCli implements GitHub {
   private tokens = new TtlCache<string | null>(10 * 60_000);
@@ -229,18 +243,48 @@ export class GhCli implements GitHub {
     });
   }
 
+  /**
+   * `gh pr create` first. When it fails with a GraphQL error (GitHub's transient "GraphQL: Something went wrong" while
+   * the branch, token and REST are fine), the PR is looked up in case it was created anyway, then created over REST.
+   * Any other failure, or a GraphQL one with no known repository, is rethrown unchanged.
+   */
   async prCreate(o: { cwd: string; head: string; base: string; title: string; body: string; draft: boolean }, auth: RepoAuth): Promise<{ url: string; number: number }> {
     const bodyFile = path.join(os.tmpdir(), `sdlc-pr-${process.pid}-${Date.now()}.md`);
     fs.writeFileSync(bodyFile, o.body);
     try {
-      const info = await this.repoInfo(o.cwd, auth);
-      const args = ['pr', 'create', '--head', info?.parent ? `${info.slug.split('/')[0]}:${o.head}` : o.head, '--base', o.base, '--title', o.title, '--body-file', bodyFile];
+      const t = prTarget(await this.repoInfo(o.cwd, auth), o.head);
+      const args = ['pr', 'create', '--head', t.head, '--base', o.base, '--title', o.title, '--body-file', bodyFile];
       if (o.draft) args.push('--draft');
-      if (info) args.push('--repo', info.parent ?? info.slug);
-      const url = (await gh(args, { cwd: o.cwd, token: auth.token })).split('\n').find((l) => l.startsWith('http')) ?? '';
-      const m = /\/pull\/(\d+)/.exec(url);
-      return { url, number: m ? Number(m[1]) : 0 };
+      if (t.repo) args.push('--repo', t.repo);
+      let out: string;
+      try { out = await gh(args, { cwd: o.cwd, token: auth.token }); }
+      catch (e) {
+        const msg = (e as Error).message;
+        if (!t.repo || !t.owner || !/GraphQL/.test(msg)) throw e;
+        try { return await this.prCreateViaRest(o, { repo: t.repo, head: t.head, owner: t.owner }, auth); }
+        catch (r) {
+          // the REST reason first: the HIL summary keeps only the first 160 characters
+          throw new Error(`REST fallback failed: ${(r as Error).message} (after gh pr create failed: ${msg})`);
+        }
+      }
+      const url = out.split('\n').find((l) => l.startsWith('http')) ?? '';
+      return { url, number: prNumber(url) };
     } finally { fs.rmSync(bodyFile, { force: true }); }
+  }
+
+  /** The REST half of `prCreate`: return the open PR from this branch if the failed `gh pr create` made it after all, otherwise POST one. */
+  private async prCreateViaRest(o: { head: string; base: string; title: string; body: string; draft: boolean }, t: { repo: string; head: string; owner: string }, auth: RepoAuth): Promise<{ url: string; number: number }> {
+    // `--head` takes a bare branch name, so a PR from another fork with the same branch is filtered out by its owner
+    const listed = JSON.parse(await gh(['pr', 'list', '--repo', t.repo, '--head', o.head, '--base', o.base, '--state', 'open', '--json', 'url,number,headRepositoryOwner'], { token: auth.token })) as { url: string; number: number; headRepositoryOwner?: { login?: string } | null }[];
+    const mine = listed.find((p) => p.headRepositoryOwner?.login?.toLowerCase() === t.owner.toLowerCase());
+    if (mine) return { url: mine.url, number: mine.number };
+    const input = path.join(os.tmpdir(), `sdlc-pr-${process.pid}-${Date.now()}.json`);
+    fs.writeFileSync(input, JSON.stringify({ title: o.title, head: t.head, base: o.base, body: o.body, draft: o.draft }));
+    try {
+      const pr = JSON.parse(await gh(['api', `repos/${t.repo}/pulls`, '--method', 'POST', '--input', input], { token: auth.token })) as { html_url?: string; number?: number };
+      if (!pr.html_url || !pr.number) throw new Error(`unexpected response from POST repos/${t.repo}/pulls`);
+      return { url: pr.html_url, number: pr.number };
+    } finally { fs.rmSync(input, { force: true }); }
   }
 
   /** Merge on GitHub. Branches are not deleted here: the engine retargets stacked PRs first, then deletes. */
