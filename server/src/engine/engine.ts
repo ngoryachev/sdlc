@@ -156,7 +156,7 @@ export class Engine {
     const task: Task = {
       id, title, initialPrompt: prompt, refinedPrompt: null, repoPath, repoSlug: slug,
       baseRemote, baseBranch, branch: wt.branch, worktreePath: wt.worktreePath, pipelineName: spec.name,
-      reviewMode: input.reviewMode ?? repoConfig.review_mode ?? 'conceptual', postReview: input.postReview ?? repoConfig.post_review ?? false,
+      reviewMode: input.reviewMode ?? repoConfig.review_mode ?? 'line', postReview: input.postReview ?? repoConfig.post_review ?? false,
       approveOnClean: input.approveOnClean ?? true, autoAnswerReview: input.autoAnswerReview ?? false,
       status: 'created', totalCostUsd: 0, prUrl: pr?.url ?? null, prNumber: pr?.number ?? null, prAuthor: pr?.author?.login ?? null, prFeedbackCursor: null, prFeedbackSeen: [], prHeadSha: pr?.headRefOid ?? null,
       reviewDecision: null, reviewDecisionSha: null, ownReview: null, ownReviewSha: null,

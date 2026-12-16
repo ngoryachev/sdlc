@@ -86,7 +86,7 @@ setup_command: npm ci           # run once in every new worktree (dependencies);
 base_branch: main               # default base; the task form can override (remote/branch)
 allow: ["Bash(make *)"]         # extra allow rules for phases that are not in bypassPermissions
 copy_untracked: [.env]          # copied from the main checkout into every worktree of this repo (new, adopted, or re-attached for a PR round)
-review_mode: conceptual         # conceptual | line
+review_mode: line               # line (default) | conceptual
 post_review: false              # post line-level findings to the GitHub PR
 ```
 

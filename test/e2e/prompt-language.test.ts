@@ -31,7 +31,7 @@ describe('the English rule reaches the phase', () => {
     const repo = makeRepo(dir, { 'a.txt': 'x\n' });
     const runner = autoRunner();
     const app = testApp(dir, runner, { max_loops: 1 });
-    const task = await app.engine.createTask({ prompt: 'поменяй a.txt, пожалуйста', repoPath: repo, pipeline: 'auto', baseRemote: null });
+    const task = await app.engine.createTask({ prompt: 'поменяй a.txt, пожалуйста', repoPath: repo, pipeline: 'auto', baseRemote: null, reviewMode: 'conceptual' });
     await app.engine.advance(task.id);
     expect(app.store.getTask(task.id)!.status).toBe('succeeded');
 

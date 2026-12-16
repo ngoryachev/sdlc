@@ -72,7 +72,7 @@ function NewTaskForm() {
   const [branches, setBranches] = useState<{ remote: string | null; branch: string }[]>([]);
   const [base, setBase] = useState('');
   const [pipeline, setPipeline] = useState('');
-  const [reviewMode, setReviewMode] = useState<'conceptual' | 'line'>('conceptual');
+  const [reviewMode, setReviewMode] = useState<'conceptual' | 'line'>('line');
   const [approveOnClean, setApproveOnClean] = useState(true);
   const [prompt, setPrompt] = useState('');
   const [source, setSource] = useState<Source>('new');
@@ -157,7 +157,7 @@ function NewTaskForm() {
         <div>
           <div className="row">
             <div className="grow"><label className="small muted">Pipeline</label><select value={pipeline} onChange={(e) => setPipeline(e.target.value)}>{pipelines.map((p) => <option key={p.name} value={p.name} title={p.description}>{p.name}</option>)}</select></div>
-            <div><label className="small muted">Review</label><select value={reviewMode} onChange={(e) => setReviewMode(e.target.value as 'conceptual' | 'line')}><option value="conceptual">conceptual</option><option value="line">line-level</option></select></div>
+            <div><label className="small muted">Review</label><select value={reviewMode} onChange={(e) => setReviewMode(e.target.value as 'conceptual' | 'line')}><option value="line">line-level</option><option value="conceptual">conceptual</option></select></div>
           </div>
           <label className="small muted" style={{ display: 'block', marginTop: 6 }} title="a review that found nothing above a nit is approved on GitHub without a checkpoint; only a task that reviews someone else’s pull request can approve">
             <input type="checkbox" style={{ width: 'auto' }} checked={approveOnClean} onChange={(e) => setApproveOnClean(e.target.checked)} /> Approve on GitHub when the review is clean
