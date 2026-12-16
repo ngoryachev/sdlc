@@ -7,7 +7,7 @@ export const MIGRATIONS: string[] = [
   CREATE TABLE tasks (
     id TEXT PRIMARY KEY, title TEXT NOT NULL, initial_prompt TEXT NOT NULL, refined_prompt TEXT,
     repo_path TEXT NOT NULL, repo_slug TEXT, base_remote TEXT, base_branch TEXT NOT NULL, branch TEXT NOT NULL,
-    worktree_path TEXT NOT NULL, pipeline_name TEXT NOT NULL, review_mode TEXT NOT NULL DEFAULT 'conceptual',
+    worktree_path TEXT NOT NULL, pipeline_name TEXT NOT NULL, review_mode TEXT NOT NULL DEFAULT 'line',
     post_review INTEGER NOT NULL DEFAULT 0, status TEXT NOT NULL, total_cost_usd REAL NOT NULL DEFAULT 0,
     pr_url TEXT, pr_number INTEGER, pr_feedback_cursor TEXT, created_at TEXT NOT NULL, updated_at TEXT NOT NULL);
   CREATE TABLE pipeline_runs (
