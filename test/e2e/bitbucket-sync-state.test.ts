@@ -4,7 +4,7 @@ import path from 'node:path';
 import { FakeRunner } from '../fakes/fake-runner.js';
 import { FakeGitHub } from '../fakes/fake-github.js';
 import { BitbucketCloud, GitRouter } from '../../server/src/git/bitbucket.js';
-import { makeRemoteRepo, sh, testApp, tmpDir } from '../helpers.js';
+import { makeRemoteRepo, remoteHas, sh, testApp, tmpDir } from '../helpers.js';
 
 const runner = () => new FakeRunner((spec) => ({
   act: () => {
@@ -63,7 +63,7 @@ async function taskWithOpenPr(prefix: string, base: string) {
   await app.engine.settled(t.id);
   const task = await app.engine.createPrForTask(t.id, { title: 'Add a flag' });
   expect([task.status, task.prNumber, bb.pr.destination]).toEqual(['pr_open', 1, base]);
-  return { app, bb, ghViews, id: t.id };
+  return { app, bb, ghViews, id: t.id, repo, bare };
 }
 
 describe('sync of a Bitbucket pull request state goes through BitbucketCloud.prView', () => {
@@ -75,7 +75,7 @@ describe('sync of a Bitbucket pull request state goes through BitbucketCloud.prV
   ];
   for (const [state, status, base] of cases) {
     it(`${state} → ${status}`, async () => {
-      const { app, bb, ghViews, id } = await taskWithOpenPr(`sdlc-bb-sync-${state.toLowerCase()}-`, base);
+      const { app, bb, ghViews, id, repo, bare } = await taskWithOpenPr(`sdlc-bb-sync-${state.toLowerCase()}-`, base);
       bb.pr.state = state;
       bb.requests.length = 0;
       const r = await app.engine.syncTasks();
@@ -84,6 +84,15 @@ describe('sync of a Bitbucket pull request state goes through BitbucketCloud.prV
       expect(bb.requests).toContain('GET /2.0/repositories/ws/repo/pullrequests/1');
       expect(ghViews).toEqual([]);                            // never asked gh about this repository
       if (state === 'OPEN') expect(r.changes).toEqual([]);   // nothing changed: a quiet sync, short hash included
+      const task = app.store.getTask(id)!;
+      if (state === 'MERGED') {
+        // merged by a human in the Bitbucket web UI: the same cleanup as a merge on GitHub
+        expect(fs.existsSync(task.worktreePath)).toBe(false);
+        expect(sh(repo, ['branch', '--list', task.branch])).toBe('');
+        expect(remoteHas(bare, task.branch)).toBe(false);
+        expect(bb.requests.filter((q) => !q.startsWith('GET'))).toEqual([]);   // sdlc asked Bitbucket for nothing but the state
+      }
+      if (state === 'OPEN') expect([fs.existsSync(task.worktreePath), remoteHas(bare, task.branch)]).toEqual([true, true]);
     });
   }
 });

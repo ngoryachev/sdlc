@@ -26,6 +26,8 @@ interface Pr { id: number; title: string; description: string; state: string; dr
 function fakeBitbucket() {
   const prs = new Map<number, Pr>();
   const requests: string[] = [];
+  /** How the merge endpoint answers; it refuses until a test says otherwise. */
+  const merge = { status: 409, message: 'Unable to merge: there are merge conflicts' };
   const json = (status: number, body: unknown) => new Response(JSON.stringify(body), { status });
   const view = (p: Pr) => ({
     id: p.id, title: p.title, description: p.description, state: p.state, draft: p.draft,
@@ -56,9 +58,13 @@ function fakeBitbucket() {
     if (!m[2] && method === 'GET') return json(200, view(p));
     if (m[2] === '/comments' && method === 'POST') return json(201, { id: 1 });
     if (m[2] === '/decline' && method === 'POST') { p.state = 'DECLINED'; return json(200, view(p)); }
+    if (m[2] === '/merge' && method === 'POST') {
+      if (merge.status >= 400) return json(merge.status, { type: 'error', error: { message: merge.message } });
+      p.state = 'MERGED'; return json(200, view(p));
+    }
     return json(405, { error: { message: `${method} not handled` } });
   }) as typeof globalThis.fetch;
-  return { prs, requests, fetch };
+  return { prs, requests, merge, fetch };
 }
 
 /** A repository whose origin is `https://bitbucket.org/ws/repo.git`, which git reaches as a local bare repository. */
@@ -102,7 +108,7 @@ describe('pull requests on a bitbucket.org repository', () => {
     expect(app.store.getTask(t.id)!.status).toBe('merged');
   });
 
-  it('a PR opened by hand on a finished task; land refuses with a readable 409; a declined PR closes the task', async () => {
+  it('a PR opened by hand on a finished task; a Bitbucket merge refusal is a readable 409; a declined PR closes the task', async () => {
     const { repo, bb, app } = bitbucketRepo('sdlc-bb-manual-');
     const t = await app.engine.createTask({ prompt: 'add a flag', repoPath: repo, pipeline: 'auto', baseRemote: 'origin', baseBranch: 'main' });
     await app.engine.advance(t.id);
@@ -116,14 +122,15 @@ describe('pull requests on a bitbucket.org repository', () => {
     const err = await app.engine.landTask(t.id).catch((e: unknown) => e);
     expect(err).toBeInstanceOf(HttpError);
     expect((err as HttpError).status).toBe(409);
-    expect((err as HttpError).message).toMatch(/merge PR #1 on Bitbucket/);
+    expect((err as HttpError).message).toBe('Bitbucket POST /repositories/ws/repo/pullrequests/1/merge failed: 409 Unable to merge: there are merge conflicts');
     expect(app.store.getTask(t.id)!.status).toBe('pr_open');
     // through HTTP too: a readable refusal, not a 500
     const hono = new Hono().route('/api', tasksRoutes(app));
     hono.onError((e, c) => (e instanceof HttpError ? c.json({ error: e.message }, e.status as 409) : c.json({ error: e.message }, 500)));
     const res = await hono.request(`/api/tasks/${t.id}/land`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: '{}' });
     expect(res.status).toBe(409);
-    expect(((await res.json()) as { error: string }).error).toMatch(/merge PR #1 on Bitbucket/);
+    expect(((await res.json()) as { error: string }).error).toMatch(/409 Unable to merge: there are merge conflicts$/);
+    expect(bb.prs.get(1)!.state).toBe('OPEN');
 
     // nothing on Bitbucket changed: sync is quiet, and finds no feedback to pull
     expect((await app.engine.syncTasks()).errors).toEqual([]);
