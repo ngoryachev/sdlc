@@ -223,7 +223,8 @@ export class Engine {
       if (synced === 'fast-forwarded' || synced === 'pushed' || synced === 'created') notes.push(`${task.branch}: ${synced} (${remote})`);
       const into = task.baseRemote ? `${task.baseRemote}/${task.baseBranch}` : task.baseBranch;
       let via: 'pr' | 'local';
-      if (task.prNumber) { await this.d.github.prMerge(task.repoPath, task.prNumber, m, auth); via = 'pr'; }
+      // a refusal (Bitbucket: merged by a human there; GitHub: checks, conflicts) is the caller's to read, not a server error
+      if (task.prNumber) { await this.d.github.prMerge(task.repoPath, task.prNumber, m, auth).catch((e) => { throw new HttpError(409, msg(e)); }); via = 'pr'; }
       else { await mergeLocally({ repo: task.repoPath, base: task.baseBranch, baseRemote: task.baseRemote, head: task.branch, method: m, message: `${withJiraKey(task.title, task.jiraKey)}\n\nsdlc task ${task.id}`, author: config.git_author, auth }); via = 'local'; }
       events.emit('git.merged', { taskId: task.id, method: m, into, via }, { taskId: task.id });
       const re = await this.restack(task, children, auth);

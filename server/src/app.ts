@@ -6,6 +6,7 @@ import { EventBus } from './store/events.js';
 import { SdkClaudeRunner, type ClaudeRunner } from './claude/runner.js';
 import { Engine } from './engine/engine.js';
 import { GhCli, type GitHub } from './git/gh.js';
+import { BitbucketCloud, GitRouter } from './git/bitbucket.js';
 import { RepoAccounts } from './git/accounts.js';
 import type { Notifier } from './notifiers/types.js';
 import { QuotaTracker } from './claude/quota.js';
@@ -25,7 +26,8 @@ export function createApp(opts: { config?: SdlcConfig; runner?: ClaudeRunner; db
   const store = new Store(db);
   const events = new EventBus(db);
   const runner = opts.runner ?? new SdkClaudeRunner();
-  const github = opts.github ?? new GhCli();
+  // bitbucket.org repositories go to the Bitbucket Cloud API, everything else to gh
+  const github = opts.github ?? new GitRouter(new GhCli(), new BitbucketCloud());
   const accounts = new RepoAccounts(config, github, persistConfig);
   const engine = new Engine({ config, store, events, runner, github, accounts, persistConfig });
   // every phase stream reports the plan usage; keep the last value and tell the UI when it moves
