@@ -321,6 +321,20 @@ describe('BitbucketCloud.prMerge', () => {
     expect(err.message).toMatch(/refusing to send credentials to https:\/\/evil\.example/);
     expect(q.calls.map((c) => c.url)).toEqual([PR, `${PR}/merge`]);
   });
+
+  it('202 with a host-relative Location is resolved against the API host and polled with auth', async () => {
+    const repo = repoWithOrigin('https://bitbucket.org/ws/repo.git');
+    const q = queued([{ json: { task_status: 'success' } }], 'location', '/2.0/repositories/ws/repo/pullrequests/12/merge/task-status/rel');
+    await new BitbucketCloud({ fetch: q.fetch, ...fast }).prMerge(repo, 12, 'merge', AUTH);
+    expect(q.polls().map((c) => [c.url, c.headers.Authorization])).toEqual([[`${PR}/merge/task-status/rel`, `Basic ${BASIC}`]]);
+  });
+
+  it('a task status link that only looks like the API host (userinfo trick) gets no request', async () => {
+    const repo = repoWithOrigin('https://bitbucket.org/ws/repo.git');
+    const q = queued([{ json: { task_status: 'SUCCESS' } }], 'body', 'https://api.bitbucket.org@evil.example/2.0/task-status/abc');
+    await expect(new BitbucketCloud({ fetch: q.fetch, ...fast }).prMerge(repo, 12, 'merge', AUTH)).rejects.toThrow(/refusing to send credentials/);
+    expect(q.calls.map((c) => c.url)).toEqual([PR, `${PR}/merge`]);
+  });
 });
 
 describe('GitRouter', () => {
