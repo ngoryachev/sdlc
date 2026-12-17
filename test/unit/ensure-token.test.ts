@@ -2,6 +2,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { describe, it, expect, vi, afterEach } from 'vitest';
 import { tmpDir } from '../helpers.js';
+import { FakeDocker } from '../fakes/fake-docker.js';
 
 /** A generated token is persisted only where the app persists its config: an injected config must never overwrite <SDLC_HOME>/config.yaml. */
 describe('ensureToken', () => {
@@ -30,7 +31,7 @@ describe('ensureToken', () => {
     const { home, createHttpApp, createApp, testApp, runner } = await load();
     const dir = tmpDir('sdlc-token-');
     const configPath = path.join(dir, 'config.yaml');
-    const app = createApp({ config: testApp(dir, runner()).config, runner: runner(), dbFile: ':memory:', configPath });
+    const app = createApp({ config: testApp(dir, runner()).config, runner: runner(), dbFile: ':memory:', docker: new FakeDocker(), configPath });
     createHttpApp(app);
     expect(fs.readFileSync(configPath, 'utf8')).toContain(app.config.server.token!);
     expect(fs.existsSync(path.join(home, 'config.yaml'))).toBe(false);

@@ -7,6 +7,7 @@ import { createApp } from '../../server/src/app.js';
 import { createHttpApp } from '../../server/src/http/app.js';
 import { FakeRunner } from '../fakes/fake-runner.js';
 import { testApp, tmpDir } from '../helpers.js';
+import { FakeDocker } from '../fakes/fake-docker.js';
 
 /** SDLC_TELEGRAM_TOKEN and SDLC_TOKEN live in the env file: saving the config must not copy them into config.yaml. */
 describe('saveConfig', () => {
@@ -140,7 +141,7 @@ describe('saveConfig', () => {
     vi.stubEnv('SDLC_TELEGRAM_TOKEN', ''); vi.stubEnv('SDLC_TOKEN', '');
     const dir = tmpDir('sdlc-config-cleanup-');
     const configPath = path.join(dir, 'config.yaml');
-    const app = createApp({ config: testApp(dir, new FakeRunner(() => ({}))).config, runner: new FakeRunner(() => ({ act: () => ({}) })), dbFile: ':memory:', configPath });
+    const app = createApp({ config: testApp(dir, new FakeRunner(() => ({}))).config, runner: new FakeRunner(() => ({ act: () => ({}) })), dbFile: ':memory:', docker: new FakeDocker(), configPath });
     const hono = createHttpApp(app);
     const headers = { 'content-type': 'application/json', authorization: `Bearer ${app.config.server.token!}` };
     for (const cleanup of ['on_pr', 'on_approve', 'never']) {
@@ -169,7 +170,7 @@ describe('saveConfig', () => {
     const configPath = path.join(dir, 'config.yaml');
     const config = { ...testApp(dir, new FakeRunner(() => ({}))).config, subagent_timeout: '1h' };   // file-only: the form neither shows nor sends it
     const runner = () => new FakeRunner(() => ({ act: () => ({}) }));
-    const app = createApp({ config, runner: runner(), dbFile: ':memory:', configPath });
+    const app = createApp({ config, runner: runner(), dbFile: ':memory:', docker: new FakeDocker(), configPath });
     const hono = createHttpApp(app);   // generates and persists the access token
     const token = app.config.server.token!;
     const body = { default_pipeline: 'standard', max_parallel_tasks: 10, max_loops: 15, recheck_scope: 'delta', pr_feedback_from: 'collaborators', pr_sync_interval: 'off', task_budget_usd: 100, limits: { phases: 'off' }, merge_method: 'merge', cleanup: 'never', models: { phases: {} } };

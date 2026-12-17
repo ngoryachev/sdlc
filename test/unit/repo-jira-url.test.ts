@@ -10,6 +10,7 @@ import { createApp } from '../../server/src/app.js';
 import { HttpError } from '../../server/src/engine/engine.js';
 import { reposRoutes } from '../../server/src/http/routes/repos.js';
 import { configRoutes } from '../../server/src/http/routes/config.js';
+import { FakeDocker } from '../fakes/fake-docker.js';
 
 const runner = () => new FakeRunner(() => ({ act: () => ({ text: 'ok' }) }));
 
@@ -20,7 +21,7 @@ describe('PUT /repos/:name — jira_url', () => {
     const repo = makeRepo(dir, { 'a.txt': 'x\n' });
     const base = testApp(dir, runner(), { repos: [{ name: 'shop', path: repo, gh_user: 'tester' }] }, new FakeGitHub(repo));
     const app = o.configPath
-      ? createApp({ config: base.config, runner: runner(), dbFile: ':memory:', github: new FakeGitHub(repo), configPath: o.configPath })
+      ? createApp({ config: base.config, runner: runner(), dbFile: ':memory:', docker: new FakeDocker(), github: new FakeGitHub(repo), configPath: o.configPath })
       : base;
     const hono = new Hono();
     hono.onError((e, c) => c.json({ error: e.message }, (e instanceof HttpError ? e.status : 500) as 500));

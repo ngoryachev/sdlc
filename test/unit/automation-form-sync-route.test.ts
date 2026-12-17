@@ -12,6 +12,7 @@ import { HttpError } from '../../server/src/engine/engine.js';
 import { automationsRoutes } from '../../server/src/http/routes/automations.js';
 import type { Automation, AutomationRow } from '../../ui/src/lib/api.js';
 import { mergeAutomation } from '../../ui/src/lib/automationForm.js';
+import { FakeDocker } from '../fakes/fake-docker.js';
 
 /**
  * The Settings card's automation form against the real PUT route and config.yaml: the card's `strip`/`fields`, the
@@ -25,7 +26,7 @@ function setup(prefix: string) {
   const { repo, bare } = makeRemoteRepo(dir);
   const configPath = path.join(dir, 'config.yaml');
   fs.writeFileSync(configPath, YAML.stringify({ data_dir: path.join(dir, 'data'), worktrees_dir: path.join(dir, 'wt'), repos: [{ name: 'acme/a', path: repo }] }));
-  const app = createApp({ config: loadConfig(configPath), configPath, dbFile: ':memory:', github: new FakeGitHub(bare), runner: new FakeRunner(() => ({ act: () => ({ structured: {} }) })) });
+  const app = createApp({ config: loadConfig(configPath), configPath, dbFile: ':memory:', docker: new FakeDocker(), github: new FakeGitHub(bare), runner: new FakeRunner(() => ({ act: () => ({ structured: {} }) })) });
   const hono = withErrors(new Hono().route('/api', automationsRoutes(app)));
   const call = async (method: string, url: string, body?: unknown) => {
     const res = await hono.request(`/api${url}`, { method, headers: body === undefined ? {} : { 'content-type': 'application/json' }, body: body === undefined ? undefined : JSON.stringify(body) });

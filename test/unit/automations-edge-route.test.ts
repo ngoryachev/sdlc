@@ -8,6 +8,7 @@ import { makeRemoteRepo, tmpDir } from '../helpers.js';
 import { createApp } from '../../server/src/app.js';
 import { loadConfig, saveConfig } from '../../server/src/config/config.js';
 import { createHttpApp } from '../../server/src/http/app.js';
+import { FakeDocker } from '../fakes/fake-docker.js';
 
 /** The automation routes through the real HTTP app (auth, error mapping, mounting), on a real config.yaml. */
 
@@ -21,7 +22,7 @@ function setup(prefix: string, file: Record<string, unknown> = {}) {
   const { repo, bare } = makeRemoteRepo(dir);
   const configPath = path.join(dir, 'config.yaml');
   fs.writeFileSync(configPath, YAML.stringify({ data_dir: path.join(dir, 'data'), worktrees_dir: path.join(dir, 'wt'), server: { token: 'secret' }, repos: [{ name: 'acme/a', path: repo }], ...file }));
-  const app = createApp({ config: loadConfig(configPath), configPath, dbFile: ':memory:', github: new FakeGitHub(bare), runner: new FakeRunner(() => ({ act: () => ({}) })) });
+  const app = createApp({ config: loadConfig(configPath), configPath, dbFile: ':memory:', docker: new FakeDocker(), github: new FakeGitHub(bare), runner: new FakeRunner(() => ({ act: () => ({}) })) });
   const hono = createHttpApp(app);
   const call = async (method: string, url: string, body?: unknown, auth = true) => {
     const headers: Record<string, string> = {};

@@ -6,6 +6,8 @@ import { ConfigSchema, sdlcRoot } from '../server/src/config/config.js';
 import { createApp } from '../server/src/app.js';
 import type { ClaudeRunner } from '../server/src/claude/runner.js';
 import type { GitHub } from '../server/src/git/gh.js';
+import type { DockerClient } from '../server/src/engine/docker.js';
+import { FakeDocker } from './fakes/fake-docker.js';
 
 export function tmpDir(prefix: string): string { return fs.mkdtempSync(path.join(process.env.SDLC_TEST_TMP ?? os.tmpdir(), prefix)); }
 
@@ -19,9 +21,10 @@ export function makeRepo(dir: string, files: Record<string, string>, sdlcYaml?: 
   return repo;
 }
 
-export function testApp(dir: string, runner: ClaudeRunner, overrides: Record<string, unknown> = {}, github?: GitHub) {
+export function testApp(dir: string, runner: ClaudeRunner, overrides: Record<string, unknown> = {}, github?: GitHub, docker: DockerClient = new FakeDocker()) {
   const config = ConfigSchema.parse({ data_dir: path.join(dir, 'data'), worktrees_dir: path.join(dir, 'wt'), pipelines_dirs: [path.join(sdlcRoot(), 'pipelines')], cleanup: 'never', pr_sync_interval: 'off', ...overrides });
-  return createApp({ config, runner, dbFile: ':memory:', github });
+  // never the real docker binary: a task reaching merged/closed/aborted/failed stops its compose containers
+  return createApp({ config, runner, dbFile: ':memory:', github, docker });
 }
 
 const GIT_ENV = { ...process.env, GIT_AUTHOR_NAME: 't', GIT_AUTHOR_EMAIL: 't@t', GIT_COMMITTER_NAME: 't', GIT_COMMITTER_EMAIL: 't@t' };
