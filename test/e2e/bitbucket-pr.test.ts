@@ -149,7 +149,7 @@ describe('pull requests on a bitbucket.org repository', () => {
     const run = app.store.latestRunForTask(t.id)!;
     const publish = app.store.phaseRunsForRun(run.id).filter((p) => p.phaseName === 'publish').at(-1);
     expect(publish?.status).toBe('succeeded');
-    expect(publish?.resultText).toContain('Bitbucket: no review verdict and no inline anchors');
+    expect(publish?.resultText).toMatch(/^nothing posted on PR #1 \(verdict APPROVE not sent: Bitbucket has no review verdicts\) from /);
     // a clean review is an approval with nothing said: no comment goes out, and nothing ever asks Bitbucket to merge
     expect(bb.requests.filter((r) => r.startsWith('POST'))).toEqual([]);
     expect(app.store.getTask(t.id)!.status).toBe('pr_open');

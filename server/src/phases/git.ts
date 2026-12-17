@@ -5,7 +5,7 @@ import { renderBody, renderTemplate } from '../pipeline/template.js';
 import { resolvePipelineFile } from '../pipeline/loader.js';
 import { commitAll, diffRightLines, push, pushBranch, remoteHasBranch } from '../git/git.js';
 import { bitbucketSlugFromRemote } from '../git/bitbucket.js';
-import type { ReviewEventName } from '../git/gh.js';
+import { reviewBody, type ReviewEventName } from '../git/gh.js';
 import { nowIso } from '../store/ids.js';
 import type { PhaseContext, PhaseExecutor, PhaseOutcome } from './executor.js';
 import { catchUpBeforePush } from './catchup.js';
@@ -69,7 +69,11 @@ export class GitPhaseExecutor implements PhaseExecutor<GitPhaseSpec> {
           await github.postReview({ cwd: task.repoPath, number: task.prNumber, event: 'COMMENT', body: body || why, comments }, auth);
         }
         pr.resultText = `published ${chosen.length} finding(s) on PR #${task.prNumber} as ${sent}${sent === event ? '' : ` (${event} refused: own pull request)`} (${inline.length} inline, ${loose.length} in the review text) from ${hil.id}`;
-        if (await bitbucketSlugFromRemote(task.repoPath).catch(() => null)) pr.resultText += '; Bitbucket: no review verdict and no inline anchors, the text (if any) went out as a plain PR comment';
+        if (await bitbucketSlugFromRemote(task.repoPath).catch(() => null)) {
+          // Bitbucket has no review verdicts: the text went out as one plain comment, or nothing did (an approval with nothing said)
+          const posted = !!(reviewBody({ event, body, comments }).trim() || comments.length);
+          pr.resultText = `${posted ? `posted ${chosen.length} finding(s) on PR #${task.prNumber} as a plain comment (${inline.length} with a \`path:line\` reference)` : `nothing posted on PR #${task.prNumber}`} (verdict ${event} not sent: Bitbucket has no review verdicts) from ${hil.id}`;
+        }
       } else {
         const remote = task.baseRemote ?? 'origin';
         // a local-only base branch cannot be the base of a PR: publish it first

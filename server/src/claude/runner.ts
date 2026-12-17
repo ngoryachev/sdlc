@@ -86,12 +86,18 @@ export function userMessage(text: string): SDKUserMessage {
 }
 
 const SDLC_ENV = /^SDLC_/;
+/**
+ * Credentials sdlc itself uses that carry repository write access (Bitbucket's API token pushes and opens PRs). Kept
+ * out of phases like `SDLC_*`: from the service's environment unless `allow` names one, from the shell's always.
+ */
+const SDLC_SECRETS = new Set(['BITBUCKET_EMAIL', 'BITBUCKET_API_TOKEN']);
+const ownSetting = (k: string) => SDLC_ENV.test(k) || SDLC_SECRETS.has(k);
 
 /**
  * The environment of a phase process, in three layers: the user's login shell at the bottom (`shellEnv()`, so a
  * toolchain that only `~/.bashrc` knows about is visible to a build), then the service's own `process.env` — API keys
  * for MCP servers and skills included, `~/.sdlc/env` and the unit therefore win — then `extra` (the repository's
- * files). sdlc's own `SDLC_*` settings are stripped: from the service's environment unless `allow` names one, from the
+ * files). sdlc's own `SDLC_*` settings and its Bitbucket credentials are stripped: from the service's environment unless `allow` names one, from the
  * shell's always — `allow` is about this installation's own settings, not about the user's. `PATH` is the one variable
  * merged rather than replaced: the service's entries first, then the shell's entries that are not already there.
  */
@@ -99,11 +105,11 @@ export function filteredEnv(extra?: Record<string, string | undefined>, allow: s
   const shell = shellEnv();
   const out: Record<string, string | undefined> = {};
   for (const [k, v] of Object.entries(shell)) {
-    if (SDLC_ENV.test(k)) continue;   // the shell's own SDLC_* never win over the service's, whatever `allow` says
+    if (ownSetting(k)) continue;   // the shell's own SDLC_* never win over the service's, whatever `allow` says
     out[k] = v;
   }
   for (const [k, v] of Object.entries(process.env)) {
-    if (SDLC_ENV.test(k) && !allow.includes(k)) continue;
+    if (ownSetting(k) && !allow.includes(k)) continue;
     out[k] = v;
   }
   if (shell.PATH && process.env.PATH) out.PATH = mergePath(process.env.PATH, shell.PATH);

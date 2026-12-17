@@ -204,6 +204,8 @@ export class BitbucketCloud implements GitHub {
  */
 export class GitRouter implements GitHub {
   constructor(private gh: GitHub, private bb: GitHub) {}
+  // a miss costs two short local git calls (`git remote`, `git config`) per GitHub call; misses are not cached so a
+  // repository whose origin is switched to bitbucket.org is routed right without a restart
   private async pick(cwd: string): Promise<GitHub> { return (await bitbucketSlugFromRemote(cwd).catch(() => null)) ? this.bb : this.gh; }
 
   accounts() { return this.gh.accounts(); }

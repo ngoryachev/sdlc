@@ -23,6 +23,19 @@ describe('filteredEnv', () => {
     expect(filteredEnv({}, ['SDLC_HOME']).SDLC_HOME).toBe('v');
   });
 
+  it('keeps sdlc\'s Bitbucket credentials out of phases, from the service and from the shell', () => {
+    const saved = { e: process.env.BITBUCKET_EMAIL, t: process.env.BITBUCKET_API_TOKEN };
+    try {
+      process.env.BITBUCKET_EMAIL = 'me@example.com'; process.env.BITBUCKET_API_TOKEN = 'bb-secret';
+      setShellEnv({ BITBUCKET_API_TOKEN: 'shell-secret', JAVA_HOME: '/jdk' });
+      const env = filteredEnv({});
+      expect([env.BITBUCKET_EMAIL, env.BITBUCKET_API_TOKEN, env.JAVA_HOME]).toEqual([undefined, undefined, '/jdk']);
+      expect(JSON.stringify(env)).not.toMatch(/bb-secret|shell-secret/);
+      // named in env_allow: the service's own value goes through, the shell's never does
+      expect(filteredEnv({}, ['BITBUCKET_API_TOKEN']).BITBUCKET_API_TOKEN).toBe('bb-secret');
+    } finally { process.env.BITBUCKET_EMAIL = saved.e ?? ''; process.env.BITBUCKET_API_TOKEN = saved.t ?? ''; }
+  });
+
   it('layers the login shell under the service environment, and the repository files on top', () => {
     setShellEnv({ JAVA_HOME: '/opt/jdk-from-bashrc', ANDROID_HOME: '/home/u/Android/Sdk', KEYSTORE: '/shell/key.jks' });
     process.env.JAVA_HOME = '/opt/jdk-from-unit';
