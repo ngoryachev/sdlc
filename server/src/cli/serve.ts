@@ -37,6 +37,8 @@ export function registerServe(program: Command) {
         else console.log(`open: ${publicUrl}/  (token login via URL disabled; paste the token from config.yaml into the login form once per device)`);
       });
       await app.engine.recover();
+      // compose stacks left running by tasks that already ended; never blocks the start (docker may be missing)
+      void app.engine.sweepDockerStacks().catch((e) => console.error(`docker sweep failed: ${e instanceof Error ? e.message : String(e)}`));
       // in the background: the automation rules first (new pull requests → tasks), then the reconciliation with GitHub: merged/closed PRs,
       // bases changed on GitHub, branches merged outside sdlc; author tasks also get new review comments, reviewer tasks new commits.
       // The interval is read on every tick, so a Settings change applies without a restart.

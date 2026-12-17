@@ -10,15 +10,16 @@ import { BitbucketCloud, GitRouter } from './git/bitbucket.js';
 import { RepoAccounts } from './git/accounts.js';
 import type { Notifier } from './notifiers/types.js';
 import { QuotaTracker } from './claude/quota.js';
+import { CliDocker, type DockerClient } from './engine/docker.js';
 
 export interface App {
-  config: SdlcConfig; store: Store; events: EventBus; engine: Engine; runner: ClaudeRunner; github: GitHub; accounts: RepoAccounts; quota: QuotaTracker;
+  config: SdlcConfig; store: Store; events: EventBus; engine: Engine; runner: ClaudeRunner; github: GitHub; accounts: RepoAccounts; quota: QuotaTracker; docker: DockerClient;
   /** Write the in-memory config back to config.yaml (no-op for an injected config without configPath, i.e. tests). */
   persistConfig(): void;
   notifiers?: Notifier[];
 }
 
-export function createApp(opts: { config?: SdlcConfig; runner?: ClaudeRunner; dbFile?: string; github?: GitHub; configPath?: string } = {}): App {
+export function createApp(opts: { config?: SdlcConfig; runner?: ClaudeRunner; dbFile?: string; github?: GitHub; configPath?: string; docker?: DockerClient } = {}): App {
   const config = opts.config ?? loadConfig();
   const configPath = opts.configPath ?? (opts.config ? null : CONFIG_PATH);
   const persistConfig = () => { if (configPath) saveConfig(config, configPath); };
@@ -29,9 +30,11 @@ export function createApp(opts: { config?: SdlcConfig; runner?: ClaudeRunner; db
   // bitbucket.org repositories go to the Bitbucket Cloud API, everything else to gh
   const github = opts.github ?? new GitRouter(new GhCli(), new BitbucketCloud());
   const accounts = new RepoAccounts(config, github, persistConfig);
-  const engine = new Engine({ config, store, events, runner, github, accounts, persistConfig });
+  // compose stacks of ended tasks are stopped through the docker CLI; tests inject a fake
+  const docker = opts.docker ?? new CliDocker();
+  const engine = new Engine({ config, store, events, runner, github, accounts, persistConfig, docker });
   // every phase stream reports the plan usage; keep the last value and tell the UI when it moves
   const quota = new QuotaTracker();
   events.onMessage((f) => { const q = quota.ingest(f.sdk); if (q) events.emit('claude.quota', { quota: q }); });
-  return { config, store, events, engine, runner, github, accounts, quota, persistConfig };
+  return { config, store, events, engine, runner, github, accounts, quota, docker, persistConfig };
 }

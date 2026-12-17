@@ -30,6 +30,7 @@ import { HilPhaseExecutor, newHilRequest } from '../phases/hil.js';
 import { buildTemplateContext } from './context.js';
 import { LINK_VARS, taskLinks } from './links.js';
 import { HilBroker } from './hil-broker.js';
+import { DOCKER_STOP_STATUSES, listComposeContainers, normWorktree, ownerOf, stopContainers, stopWorktreeStacks, type ComposeContainer, type DockerClient } from './docker.js';
 
 /** Stands in for a clarifying answer the developer deliberately did not give. Defers to the prompt body: clarify writes `suggestedPrompt` so a question can be answered inline there instead. */
 export const NO_ANSWER = '(no separate answer — if the task text above does not settle it, decide it yourself and say what you chose)';
@@ -53,7 +54,7 @@ export interface CreateTaskInput {
   modelOverrides?: ModelOverrides | null;
 }
 
-export interface EngineDeps { config: SdlcConfig; store: Store; events: EventBus; runner: ClaudeRunner; github: GitHub; accounts: RepoAccounts; persistConfig: () => void }
+export interface EngineDeps { config: SdlcConfig; store: Store; events: EventBus; runner: ClaudeRunner; github: GitHub; accounts: RepoAccounts; persistConfig: () => void; docker: DockerClient }
 
 class Semaphore {
   private q: Array<() => void> = [];
@@ -1427,6 +1428,60 @@ You already went over this branch at commit \`${prev.headSha.slice(0, 12)}\`. Si
     this.d.store.updateTask(fresh);
     task.status = status;
     this.d.events.emit('task.status', { task: fresh, from, to: status }, { taskId: task.id });
+    // the compose stacks a phase started in the worktree; found by label, so whatever the cleanup policy or the worktree
+    if (DOCKER_STOP_STATUSES.includes(status)) this.trackDocker(this.stopDockerStacks(fresh));
+  }
+
+  // ------------------------------------------------------------------ docker compose stacks
+  private dockerJobs = new Set<Promise<void>>();
+  private trackDocker(p: Promise<void>): void {
+    const q = p.catch(() => {}).finally(() => { this.dockerJobs.delete(q); });
+    this.dockerJobs.add(q);
+  }
+  /** Wait for the background docker stops started so far. Used by tests. */
+  async dockerSettled(): Promise<void> { while (this.dockerJobs.size) await Promise.all([...this.dockerJobs]); }
+
+  /** Stop and remove the task's compose containers (volumes kept). Errors become one `engine.warning`; the task status is never touched. */
+  private async stopDockerStacks(task: Task): Promise<void> {
+    const { events } = this.d;
+    try {
+      const r = await stopWorktreeStacks(this.d.docker, task.worktreePath);
+      if (r.stopped > 0) events.emit('task.docker', { taskId: task.id, stopped: r.stopped, projects: r.projects }, { taskId: task.id });
+    } catch (e) {
+      events.emit('engine.warning', { taskId: task.id, message: `docker: ${msg(e)}` }, { taskId: task.id });
+    }
+  }
+
+  /**
+   * One pass at server start: the compose containers of tasks that already ended (merged, closed, aborted, failed),
+   * e.g. stopped by nothing because they ended before this feature or while the server was down. A container goes to
+   * the task with the longest worktree path that contains its compose working dir; containers of no task, or of a task
+   * still active / `pr_open` / `succeeded`, are left alone.
+   */
+  async sweepDockerStacks(): Promise<void> {
+    const { events, store } = this.d;
+    let all: ComposeContainer[];
+    try { all = await listComposeContainers(this.d.docker); }
+    catch (e) { events.emit('engine.warning', { message: `docker sweep: ${msg(e)}` }); return; }
+    if (!all.length) return;
+    const byPath = new Map<string, Task>();
+    for (const t of store.listTasks()) if (t.worktreePath) byPath.set(normWorktree(t.worktreePath), t);
+    const perTask = new Map<string, { task: Task; cs: ComposeContainer[] }>();
+    for (const c of all) {
+      const owner = ownerOf(c.workingDir, byPath.keys());
+      const task = owner ? byPath.get(owner) : undefined;
+      if (!task || !DOCKER_STOP_STATUSES.includes(task.status)) continue;
+      const g = perTask.get(task.id) ?? { task, cs: [] };
+      g.cs.push(c); perTask.set(task.id, g);
+    }
+    const errors: string[] = [];
+    for (const { task, cs } of perTask.values()) {
+      try {
+        const r = await stopContainers(this.d.docker, cs);
+        if (r.stopped > 0) events.emit('task.docker', { taskId: task.id, stopped: r.stopped, projects: r.projects }, { taskId: task.id });
+      } catch (e) { errors.push(`${task.id}: ${msg(e)}`); }
+    }
+    if (errors.length) events.emit('engine.warning', { message: `docker sweep: ${errors.join('; ')}` });
   }
   private finishTask(task: Task, run: PipelineRun, status: 'succeeded' | 'failed' | 'aborted') {
     run.status = status; this.saveRun(run);

@@ -9,6 +9,7 @@ import { configRoutes } from '../../server/src/http/routes/config.js';
 import { createHttpApp } from '../../server/src/http/app.js';
 import { FakeRunner } from '../fakes/fake-runner.js';
 import { makeRepo, tmpDir } from '../helpers.js';
+import { FakeDocker } from '../fakes/fake-docker.js';
 
 /**
  * Files written by the old saveConfig froze every default in, so the pre-f2a0126 phase limits and task budget are
@@ -64,7 +65,7 @@ describe('config migration', () => {
   /** Settings reads the select and the budget field from GET /config, so they must show the migrated values. */
   it('serves the migrated values to the settings page', async () => {
     const configPath = setup({ limits: { phases: 'pipeline' }, task_budget_usd: 20 });
-    const app = createApp({ config: loadConfig(configPath), runner: new FakeRunner(() => ({ act: () => ({}) })), dbFile: ':memory:', configPath });
+    const app = createApp({ config: loadConfig(configPath), runner: new FakeRunner(() => ({ act: () => ({}) })), dbFile: ':memory:', docker: new FakeDocker(), configPath });
     const res = await new Hono().route('/api', configRoutes(app)).request('/api/config');
     const body = await res.json() as { limits: { phases: string }; taskBudgetUsd: number };
     expect([body.limits.phases, body.taskBudgetUsd]).toEqual(['off', 100]);
@@ -111,7 +112,7 @@ describe('config migration', () => {
   it('keeps phase limits turned back on in Settings across a restart', async () => {
     vi.stubEnv('SDLC_TOKEN', ''); vi.stubEnv('SDLC_TELEGRAM_TOKEN', '');
     const configPath = setup({ limits: { phases: 'pipeline' }, task_budget_usd: 20 });
-    const app = createApp({ config: loadConfig(configPath), runner: new FakeRunner(() => ({ act: () => ({}) })), dbFile: ':memory:', configPath });
+    const app = createApp({ config: loadConfig(configPath), runner: new FakeRunner(() => ({ act: () => ({}) })), dbFile: ':memory:', docker: new FakeDocker(), configPath });
     const hono = createHttpApp(app);
     const body = { task_budget_usd: 20, limits: { phases: 'pipeline' } };
     const res = await hono.request('/api/config', { method: 'PUT', headers: { 'content-type': 'application/json', authorization: `Bearer ${app.config.server.token!}` }, body: JSON.stringify(body) });
@@ -136,7 +137,7 @@ describe('config migration', () => {
       cleanup: 'never', pr_sync_interval: 'off', limits: { phases: 'pipeline' }, task_budget_usd: 20,
     }));
     const runner = new FakeRunner(() => ({ act: () => ({ text: 'ok' }) }));
-    const app = createApp({ config: loadConfig(configPath), runner, dbFile: ':memory:', configPath });
+    const app = createApp({ config: loadConfig(configPath), runner, dbFile: ':memory:', docker: new FakeDocker(), configPath });
     const task = await app.engine.createTask({ prompt: 'x', repoPath: repo, pipeline: 'live', baseRemote: null });
     await app.engine.advance(task.id);
     expect([runner.specs[0]!.maxTurns, runner.specs[0]!.maxBudgetUsd]).toEqual([undefined, undefined]);

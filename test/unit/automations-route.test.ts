@@ -12,6 +12,7 @@ import { HttpError } from '../../server/src/engine/engine.js';
 import { runAutomations } from '../../server/src/engine/automations.js';
 import { automationsRoutes } from '../../server/src/http/routes/automations.js';
 import { tasksRoutes } from '../../server/src/http/routes/tasks.js';
+import { FakeDocker } from '../fakes/fake-docker.js';
 
 /** The status mapping createHttpApp installs: without it every refusal reads as a 500. */
 const withErrors = (hono: Hono) => hono.onError((err, c) => (err instanceof HttpError ? c.json({ error: err.message, ...err.extra }, err.status as 400) : c.json({ error: err.message }, 500)));
@@ -28,7 +29,7 @@ function setup(prefix: string) {
   const gh = new FakeGitHub(bare);
   const configPath = path.join(dir, 'config.yaml');
   fs.writeFileSync(configPath, YAML.stringify({ data_dir: path.join(dir, 'data'), worktrees_dir: path.join(dir, 'wt'), repos: [{ name: 'acme/a', path: repo }] }));
-  const app = createApp({ config: loadConfig(configPath), configPath, dbFile: ':memory:', github: gh, runner: new FakeRunner(() => ({ act: () => ({ structured: { verdict: 'approve', summary: 'ok', findings: [] } }) })) });
+  const app = createApp({ config: loadConfig(configPath), configPath, dbFile: ':memory:', docker: new FakeDocker(), github: gh, runner: new FakeRunner(() => ({ act: () => ({ structured: { verdict: 'approve', summary: 'ok', findings: [] } }) })) });
   const hono = withErrors(new Hono().route('/api', automationsRoutes(app)).route('/api', tasksRoutes(app)));
   const call = async (method: string, url: string, body?: unknown) => {
     const res = await hono.request(`/api${url}`, { method, headers: body === undefined ? {} : { 'content-type': 'application/json' }, body: body === undefined ? undefined : typeof body === 'string' ? body : JSON.stringify(body) });
