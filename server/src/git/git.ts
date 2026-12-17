@@ -3,6 +3,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { promisify } from 'node:util';
+import { bitbucketCredentials } from './bitbucket-credentials.js';
 
 const execFileP = promisify(execFile);
 
@@ -17,16 +18,33 @@ export async function git(cwd: string, args: string[], opts: { env?: NodeJS.Proc
   }
 }
 
+/** Git credential helper for https://bitbucket.org: reads the token from the child's environment, so its value is never in a config entry. */
+export const BITBUCKET_CREDENTIAL_HELPER = '!f() { echo username=x-bitbucket-api-token-auth; echo "password=$SDLC_BITBUCKET_TOKEN"; }; f';
+
 /** Credentials for network git operations: the token of the GitHub account chosen for the repository. */
 export interface NetAuth { token?: string | null }
 /**
  * Environment for fetch/push/ls-remote. With a token, the gh credential helper is forced for github.com and GH_TOKEN
- * selects the account, whatever account is active in gh globally. Never prompts.
+ * selects the account, whatever account is active in gh globally. With Bitbucket credentials (`bitbucketCredentials`),
+ * a helper for bitbucket.org is forced too, and the token is passed as `SDLC_BITBUCKET_TOKEN`. Never prompts.
  */
-export function netEnv(auth?: NetAuth): NodeJS.ProcessEnv {
-  const env: NodeJS.ProcessEnv = { GIT_TERMINAL_PROMPT: '0' };
-  if (!auth?.token) return env;
-  return { ...env, GH_TOKEN: auth.token, GIT_CONFIG_COUNT: '2', GIT_CONFIG_KEY_0: 'credential.https://github.com.helper', GIT_CONFIG_VALUE_0: '', GIT_CONFIG_KEY_1: 'credential.https://github.com.helper', GIT_CONFIG_VALUE_1: '!gh auth git-credential' };
+export function netEnv(auth?: NetAuth, env: NodeJS.ProcessEnv = process.env): NodeJS.ProcessEnv {
+  const out: NodeJS.ProcessEnv = { GIT_TERMINAL_PROMPT: '0' };
+  const config: [string, string][] = [];
+  if (auth?.token) {
+    out.GH_TOKEN = auth.token;
+    config.push(['credential.https://github.com.helper', ''], ['credential.https://github.com.helper', '!gh auth git-credential']);
+  }
+  // Bitbucket: the token reaches only the git child, as an env variable the helper text names; never a config value
+  const bb = bitbucketCredentials(env);
+  if (bb) {
+    out.SDLC_BITBUCKET_TOKEN = bb.token;
+    config.push(['credential.https://bitbucket.org.helper', ''], ['credential.https://bitbucket.org.helper', BITBUCKET_CREDENTIAL_HELPER]);
+  }
+  if (!config.length) return out;
+  out.GIT_CONFIG_COUNT = String(config.length);
+  config.forEach(([k, v], i) => { out[`GIT_CONFIG_KEY_${i}`] = k; out[`GIT_CONFIG_VALUE_${i}`] = v; });
+  return out;
 }
 
 /**

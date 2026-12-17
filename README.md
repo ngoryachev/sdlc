@@ -106,6 +106,22 @@ post_review: false              # post line-level findings to the GitHub PR
 - CLI mirrors the UI and talks to the running server (falls back to in-process when no server): `sdlc new "<prompt>" --repo <path> [--pipeline quick] [--base origin/main] [--no-approve-on-clean]`, `sdlc new … --from <phase> --to <phase> --branch <existing>`, `sdlc new --repo <path> --pr <n> [--pipeline review-pr]`, `sdlc land <task> [--method squash]`, `sdlc create-pr <task> [--title …] [--draft]`, `sdlc close <task> [--delete-branch] [--keep-pr]`, `sdlc sync`, `sdlc list`, `sdlc show <task>`, `sdlc hil`, `sdlc hil-show <hil> [--diff]`, `sdlc approve <hil> [--title …] [--prompt …|--plan file]`, `sdlc changes <hil> -m "…"`, `sdlc answer <hil> --answer "q=a"`, `sdlc decide <hil> retry|resume|skip|abort`, `sdlc pause|resume|abort|inject <task>`, `sdlc pr <task>`, `sdlc tail <task>`, `sdlc cleanup <task>` (remove the worktree; the branch stays).
 - Dev: `sdlc run-phase --repo <dir> --prompt-file prompts/plan.md --mode dontAsk --write-scope '.sdlc/**'` runs one phase and prints the stream.
 
+## Bitbucket Cloud repositories
+
+sdlc can open and follow pull requests on bitbucket.org through the Bitbucket Cloud API. A repository whose `origin` (or first remote) points at `bitbucket.org` (`https://[user@]bitbucket.org/ws/repo(.git)`, `git@bitbucket.org:ws/repo(.git)` or `ssh://git@bitbucket.org/ws/repo`) is handled this way; every other repository still goes through `gh`.
+
+- Clone the repository yourself, then register it by its local path: `POST /repos {"path": "/path/to/clone"}` (the picker and "clone from GitHub" only know GitHub).
+- Give sdlc an Atlassian API token with the scopes **read/write repository** and **pullrequest:write**, as `BITBUCKET_EMAIL` (your Atlassian account email) and `BITBUCKET_API_TOKEN`. Put them either in the sdlc service environment, or in the file named by `SDLC_SECRETS_FILE` (`KEY=value` lines; `#` comments, `export ` and quotes allowed). From that file sdlc reads only these two keys and nothing else; a key set in the environment wins over the file; the file is re-read on every use, so a rotated token needs no restart. Without them every Bitbucket call fails with a message saying so.
+- Git over HTTPS: while a token is found, sdlc's own fetch and push to `https://bitbucket.org` use a credential helper (user `x-bitbucket-api-token-auth`) that reads the token from the git child's environment; inherited bitbucket.org helpers are reset for those calls. The token never goes into remote URLs, `.git/config` or command lines. SSH remotes need nothing.
+
+What works: opening the PR (an open PR from the same branch is reused), reading it and syncing its state (merged on Bitbucket → `merged`, declined or superseded → `closed`), base changes made on Bitbucket, PR comments (the `comment` and QA report steps, "addressed" comments), retargeting stacked PRs, declining the PR on **Close**, push and fetch over HTTPS.
+
+What is skipped or reduced:
+- **Land** does not merge a Bitbucket PR: it is refused with "merge PR #N on Bitbucket"; merge it there, and the next sync marks the task merged.
+- Automations, PR-author and assignee suggestions: Bitbucket repositories list no pull requests and no logins.
+- PR feedback: review comments from Bitbucket are not pulled into `pr_feedback` requests (only the PR state is read).
+- Publishing a review: the findings go out as one plain PR comment, with the inline findings as `path:line` text; there is no review verdict (approve / request changes) and no inline anchor. The `publish` result says so.
+
 ## Pipelines
 
 `pipelines/*.yaml` (add your own dirs via `pipelines_dirs`). Phase types:
