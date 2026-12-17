@@ -1,4 +1,4 @@
-import { git, remotes } from './git.js';
+import { fetchBranch, git, remotes } from './git.js';
 import { reviewBody, type GhAccount, type GhRepo, type GitHub, type MergeMethod, type PrComment, type PrInfo, type PrListItem, type RepoAuth, type ReviewEventName, type ReviewLineComment } from './gh.js';
 import { BITBUCKET_CREDENTIALS_MISSING, bitbucketCredentials } from './bitbucket-credentials.js';
 
@@ -34,6 +34,24 @@ export async function bitbucketSlugFromRemote(repo: string): Promise<string | nu
   const slug = `${p.workspace}/${p.repo}`;
   slugCache.set(repo, slug);
   return slug;
+}
+
+/**
+ * Bitbucket reports a pull request's source commit abbreviated (12 hex characters), while the engine compares heads
+ * with the full shas git gives it: a short hash would look like a moved head on every sync. It is expanded in the
+ * local repository, after fetching the source branch once when the commit is not there yet (new commits on the PR).
+ * A hash that still cannot be found is returned as it came: the head did move, and the caller that needs the commit
+ * fails on it without changing anything.
+ */
+async function fullCommitSha(cwd: string, hash: string, branch: string): Promise<string> {
+  if (/^[0-9a-f]{40}$/i.test(hash) || !/^[0-9a-f]{4,39}$/i.test(hash)) return hash;
+  const resolve = () => git(cwd, ['rev-parse', '--verify', '--quiet', `${hash}^{commit}`], { allowFail: true });
+  const known = await resolve();
+  if (known) return known;
+  const rs = await remotes(cwd).catch(() => [] as string[]);
+  const remote = rs.includes('origin') ? 'origin' : rs[0];
+  if (remote && branch) await fetchBranch(cwd, remote, branch).catch(() => false);
+  return (await resolve()) || hash;
 }
 
 /** Bitbucket's pull request states in the words the engine compares against (GitHub's). */
@@ -118,7 +136,9 @@ export class BitbucketCloud implements GitHub {
   }
 
   async prView(cwd: string, number: number, _auth: RepoAuth): Promise<PrInfo> {
-    return BitbucketCloud.info(await this.req<BbPullRequest>('GET', `${await this.repoPath(cwd)}/pullrequests/${number}`));
+    const info = BitbucketCloud.info(await this.req<BbPullRequest>('GET', `${await this.repoPath(cwd)}/pullrequests/${number}`));
+    if (info.headRefOid) info.headRefOid = await fullCommitSha(cwd, info.headRefOid, info.headRefName);
+    return info;
   }
 
   async prList(_cwd: string, _auth: RepoAuth): Promise<PrListItem[]> { return []; }

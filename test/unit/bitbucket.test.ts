@@ -2,13 +2,16 @@ import { describe, it, expect } from 'vitest';
 import { execFileSync } from 'node:child_process';
 import { BITBUCKET_CREDENTIALS_MISSING, BitbucketCloud, GitRouter, bitbucketSlugFromRemote, parseBitbucketRemote } from '../../server/src/git/bitbucket.js';
 import type { GitHub } from '../../server/src/git/gh.js';
-import { tmpDir } from '../helpers.js';
+import { makeRemoteRepo, sh, tmpDir } from '../helpers.js';
+import fs from 'node:fs';
+import path from 'node:path';
 
 const EMAIL = 'dev@example.com';
 const TOKEN = 'ATATT3xFfGF0-secret-token';
 const PAIR = `${EMAIL}:${TOKEN}`;
 const BASIC = Buffer.from(PAIR).toString('base64');
 const AUTH = { user: null, token: null };
+const HEAD = 'abc123'.padEnd(40, '0');
 const env = () => ({ BITBUCKET_EMAIL: EMAIL, BITBUCKET_API_TOKEN: TOKEN });
 
 interface Call { method: string; url: string; headers: Record<string, string>; body: unknown }
@@ -36,7 +39,7 @@ function repoWithOrigin(url: string): string {
 const pr = (id: number, state = 'OPEN', extra: Record<string, unknown> = {}) => ({
   id, state, title: 'T', description: 'B', draft: false,
   links: { html: { href: `https://bitbucket.org/ws/repo/pull-requests/${id}` } },
-  source: { branch: { name: 'feat' }, commit: { hash: 'abc123' } }, destination: { branch: { name: 'develop' } },
+  source: { branch: { name: 'feat' }, commit: { hash: HEAD } }, destination: { branch: { name: 'develop' } },
   author: { nickname: 'nick', display_name: 'Nick G' }, ...extra,
 });
 
@@ -122,7 +125,7 @@ describe('BitbucketCloud', () => {
     const bb = new BitbucketCloud({ fetch, env });
     expect(await bb.prView(repo, 9, AUTH)).toEqual({
       number: 9, url: 'https://bitbucket.org/ws/repo/pull-requests/9', title: 'T', body: 'B', headRefName: 'feat', baseRefName: 'develop',
-      state: 'OPEN', isDraft: false, headRefOid: 'abc123', author: { login: 'nick' },
+      state: 'OPEN', isDraft: false, headRefOid: HEAD, author: { login: 'nick' },
     });
     expect(calls[0]!.url).toBe('https://api.bitbucket.org/2.0/repositories/ws/repo/pullrequests/9');
     const states: Record<string, string> = { OPEN: 'OPEN', MERGED: 'MERGED', DECLINED: 'CLOSED', SUPERSEDED: 'CLOSED' };
@@ -134,6 +137,27 @@ describe('BitbucketCloud', () => {
     const repo = repoWithOrigin('https://bitbucket.org/ws/repo.git');
     const { fetch } = mockFetch(() => ({ json: pr(1, 'OPEN', { author: { display_name: 'Nick G' } }) }));
     expect((await new BitbucketCloud({ fetch, env }).prView(repo, 1, AUTH)).author).toEqual({ login: 'Nick G' });
+  });
+
+  it('prView expands the abbreviated source commit Bitbucket reports, fetching the branch when the commit is new', async () => {
+    const dir = tmpDir('sdlc-bb-short-');
+    const { repo, bare } = makeRemoteRepo(dir);
+    sh(repo, ['remote', 'set-url', 'origin', 'https://bitbucket.org/ws/repo.git']);
+    sh(repo, ['config', `url.${bare}.insteadOf`, 'https://bitbucket.org/ws/repo.git']);
+    // a commit pushed to the PR branch from elsewhere: not in the local repository yet
+    const other = tmpDir('sdlc-bb-short-other-');
+    sh(other, ['clone', '-q', bare, '.']);
+    sh(other, ['checkout', '-q', '-b', 'feat']);
+    fs.writeFileSync(path.join(other, 'f.txt'), 'x\n');
+    sh(other, ['add', '-A']); sh(other, ['commit', '-q', '-m', 'f']); sh(other, ['push', '-q', 'origin', 'feat']);
+    const full = sh(other, ['rev-parse', 'HEAD']);
+    let hash = full.slice(0, 12);
+    const { fetch } = mockFetch(() => ({ json: pr(2, 'OPEN', { source: { branch: { name: 'feat' }, commit: { hash } } }) }));
+    const bb = new BitbucketCloud({ fetch, env });
+    expect((await bb.prView(repo, 2, AUTH)).headRefOid).toBe(full);          // fetched, then expanded
+    expect((await bb.prView(repo, 2, AUTH)).headRefOid).toBe(full);          // already known: expanded locally
+    hash = 'deadbeef0123';                                                     // nowhere to be found: passed on as it came
+    expect((await bb.prView(repo, 2, AUTH)).headRefOid).toBe('deadbeef0123');
   });
 
   it('prComment, postReview, prEditBase and prClose send the expected requests', async () => {

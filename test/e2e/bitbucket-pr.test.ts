@@ -30,7 +30,7 @@ function fakeBitbucket() {
   const view = (p: Pr) => ({
     id: p.id, title: p.title, description: p.description, state: p.state, draft: p.draft,
     links: { html: { href: `https://bitbucket.org/ws/repo/pull-requests/${p.id}` } },
-    source: { branch: { name: p.source }, commit: { hash: 'f00d' } }, destination: { branch: { name: p.destination } },
+    source: { branch: { name: p.source }, commit: { hash: 'f00d'.padEnd(40, '0') } }, destination: { branch: { name: p.destination } },
     author: { nickname: 'sdlc-bot', display_name: 'sdlc bot' },
   });
   const fetch = (async (input: string | URL | Request, init?: RequestInit) => {
