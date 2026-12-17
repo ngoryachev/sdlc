@@ -77,25 +77,58 @@ type Fetch = typeof globalThis.fetch;
 /**
  * The `GitHub` interface on top of the Bitbucket Cloud REST API (2.0), for repositories whose origin is on bitbucket.org.
  * Authenticates with `BITBUCKET_EMAIL:BITBUCKET_API_TOKEN` (`bitbucketCredentials`); the `RepoAuth` argument is ignored.
- * Merging is left to a human on Bitbucket; listing PRs, PR authors and assignees return nothing.
+ * Listing PRs, PR authors and assignees return nothing.
+ *
+ * Land (`prMerge`) merges through the API: `merge` is a merge commit, `squash` a squash; `rebase` is refused (Bitbucket
+ * Cloud has none, and `fast_forward` is another strategy, so it is not substituted). A draft PR is undrafted first, best
+ * effort like `gh pr ready`. The merge asks Bitbucket to keep the source branch (`close_source_branch: false`): sdlc
+ * deletes it itself in its cleanup, after stacked PRs were retargeted off it. When Bitbucket answers 202 (merge queued),
+ * its task status is polled every `mergePollMs` up to `mergeTimeoutMs`; a merge still running then is an error, never a
+ * success, so land changes nothing and the next sync (PR state MERGED) marks the task merged.
  */
 export class BitbucketCloud implements GitHub {
   private baseUrl: string;
   private fetch: Fetch;
   private env: () => NodeJS.ProcessEnv;
+  private mergePollMs: number;
+  private mergeTimeoutMs: number;
+  private sleep: (ms: number) => Promise<void>;
 
-  constructor(o: { baseUrl?: string; fetch?: Fetch; env?: () => NodeJS.ProcessEnv } = {}) {
+  constructor(o: {
+    baseUrl?: string; fetch?: Fetch; env?: () => NodeJS.ProcessEnv;
+    /** How often a queued (202) merge is polled, and for how long at most. */
+    mergePollMs?: number; mergeTimeoutMs?: number; sleep?: (ms: number) => Promise<void>;
+  } = {}) {
     this.baseUrl = (o.baseUrl ?? 'https://api.bitbucket.org/2.0').replace(/\/+$/, '');
     this.fetch = o.fetch ?? ((...a) => globalThis.fetch(...a));
     this.env = o.env ?? (() => process.env);
+    this.mergePollMs = o.mergePollMs ?? 3000;
+    this.mergeTimeoutMs = o.mergeTimeoutMs ?? 90_000;
+    this.sleep = o.sleep ?? ((ms) => new Promise((r) => setTimeout(r, ms)));
   }
 
-  private async req<T>(method: string, path: string, body?: unknown): Promise<T> {
-    const creds = bitbucketCredentials(this.env());
-    if (!creds) throw new Error(BITBUCKET_CREDENTIALS_MISSING);
+  /** Replaces the credentials, in every form they could be echoed back, with `***`. */
+  private scrubber(creds: { email: string; token: string }): (s: string) => string {
     const pair = `${creds.email}:${creds.token}`;
     const basic = Buffer.from(pair).toString('base64');
-    const scrub = (s: string) => [pair, basic, creds.token].reduce((acc, secret) => (secret ? acc.split(secret).join('***') : acc), s);
+    return (s) => [pair, basic, creds.token, creds.email].reduce((acc, secret) => (secret ? acc.split(secret).join('***') : acc), s);
+  }
+
+  /**
+   * One authenticated request. `target` is a path under `baseUrl`, or an absolute URL that Bitbucket handed out (a merge
+   * task status), accepted only under `baseUrl` so the credentials never go to another host. Errors name the method,
+   * the path, the status and Bitbucket's message, with the credentials scrubbed.
+   */
+  private async send(method: string, target: string, body?: unknown): Promise<{ status: number; json: unknown; location: string | null }> {
+    const creds = bitbucketCredentials(this.env());
+    if (!creds) throw new Error(BITBUCKET_CREDENTIALS_MISSING);
+    const scrub = this.scrubber(creds);
+    let path = target;
+    if (/^[a-z][a-z0-9+.-]*:/i.test(target)) {
+      if (!target.startsWith(`${this.baseUrl}/`)) throw new Error(scrub(`Bitbucket: refusing to send credentials to ${target.split('?')[0]} (not under ${this.baseUrl})`));
+      path = target.slice(this.baseUrl.length);
+    }
+    const basic = Buffer.from(`${creds.email}:${creds.token}`).toString('base64');
     const headers: Record<string, string> = { Authorization: `Basic ${basic}`, Accept: 'application/json' };
     if (body !== undefined) headers['Content-Type'] = 'application/json';
     let res: Response;
@@ -108,7 +141,11 @@ export class BitbucketCloud implements GitHub {
       const why = (json as { error?: { message?: string } } | null)?.error?.message || res.statusText || 'request failed';
       throw new Error(scrub(`Bitbucket ${method} ${path} failed: ${res.status} ${why}`));
     }
-    return json as T;
+    return { status: res.status, json, location: res.headers.get('location') };
+  }
+
+  private async req<T>(method: string, path: string, body?: unknown): Promise<T> {
+    return (await this.send(method, path, body)).json as T;
   }
 
   private async repoPath(cwd: string): Promise<string> {
@@ -158,8 +195,38 @@ export class BitbucketCloud implements GitHub {
     return { url: pr.links.html.href, number: pr.id };
   }
 
-  async prMerge(_cwd: string, number: number, _method: MergeMethod, _auth: RepoAuth): Promise<void> {
-    throw new Error(`Bitbucket repository: sdlc does not merge pull requests here; merge PR #${number} on Bitbucket and sdlc marks the task merged on the next sync`);
+  /**
+   * Undraft (best effort), then merge with `close_source_branch: false` and no message. A 202 is followed through its
+   * task status until SUCCESS, a failure, or `mergeTimeoutMs`; see the class comment.
+   */
+  async prMerge(cwd: string, number: number, method: MergeMethod, _auth: RepoAuth): Promise<void> {
+    const strategy = method === 'merge' ? 'merge_commit' : method === 'squash' ? 'squash' : null;
+    if (!strategy) throw new Error(`Bitbucket Cloud has no ${method} merge; land PR #${number} with merge or squash`);
+    const path = `${await this.repoPath(cwd)}/pullrequests/${number}`;
+    // like `gh pr ready`: when this fails, the merge's own error is the one the caller sees
+    await (async () => {
+      const pr = await this.req<BbPullRequest>('GET', path);
+      if (pr?.draft === true) await this.req('PUT', path, { title: pr.title ?? '', draft: false });
+    })().catch(() => {});
+    const res = await this.send('POST', `${path}/merge`, { merge_strategy: strategy, close_source_branch: false });
+    if (res.status !== 202) return;
+    const stillRunning = () => new Error(`merge of PR #${number} is still in progress on Bitbucket; the next sync marks the task merged`);
+    const href = (res.json as { links?: { self?: { href?: string } } } | null)?.links?.self?.href || res.location;
+    if (!href) throw stillRunning();
+    const url = new URL(href, `${this.baseUrl}/`).href;
+    const polls = Math.max(1, Math.ceil(this.mergeTimeoutMs / Math.max(1, this.mergePollMs)));
+    const started = Date.now();
+    for (let i = 0; i < polls && (i === 0 || Date.now() - started < this.mergeTimeoutMs); i++) {
+      await this.sleep(this.mergePollMs);
+      const st = (await this.send('GET', url)).json as { task_status?: string; merge_result?: { error?: { message?: string } }; error?: { message?: string } } | null;
+      const status = (st?.task_status ?? '').toUpperCase();
+      if (status === 'SUCCESS') return;
+      if (status === 'PENDING') continue;
+      const why = st?.merge_result?.error?.message || st?.error?.message || status || 'no task status in the answer';
+      const creds = bitbucketCredentials(this.env());
+      throw new Error((creds ? this.scrubber(creds) : (x: string) => x)(`Bitbucket: merge of PR #${number} failed: ${why}`));
+    }
+    throw stillRunning();
   }
 
   /** Bitbucket's PUT needs the title alongside the new destination, so it is read first. */
