@@ -1,6 +1,7 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { Link } from 'wouter';
 import type { ModelOverrides } from '@sdlc/shared';
+import { FINISHED_STATUSES } from '@sdlc/shared';
 import { api, type Config, type ModelChoice, type PipelineInfo, type TaskRow } from '../lib/api.js';
 import { useStore } from '../lib/store.js';
 import { Money, ago } from '../components/Common.js';
@@ -8,7 +9,7 @@ import { PrLink } from '../components/PrLink.js';
 import { ModelPicker } from '../components/ModelPicker.js';
 import { RepoPicker, resolveRepoPath, type RepoChoice } from '../components/RepoPicker.js';
 
-const FINISHED = ['merged', 'closed', 'aborted'];
+const isFinished = (t: { status: string }) => (FINISHED_STATUSES as readonly string[]).includes(t.status);
 /** reviewDecision and ownReview are optional: child tasks on the task page carry a narrower shape than a full task. */
 type ChipTask = { status: string; prNumber: number | null; reviewDecision?: string | null; ownReview?: string | null };
 type ChipView = { cls: string; label: string; title?: string };
@@ -28,14 +29,39 @@ export function statusView(t: ChipTask): ChipView {
 }
 export const StatusChip = ({ t }: { t: ChipTask }) => { const v = statusView(t); return <span className={`chip ${v.cls}`} title={v.title}>{v.label}</span>; };
 const parentOf = (t: TaskRow, all: TaskRow[]) => all.find((p) => p.id !== t.id && p.repoPath === t.repoPath && p.branch === t.baseBranch);
+/**
+ * The live list plus the archive pages loaded so far, one row per task, newest first. The archive boundary moves with
+ * time, so a task can be on both; the live row wins, it is the one events keep fresh.
+ */
+export function mergeTaskRows(live: TaskRow[], archived: TaskRow[]): TaskRow[] {
+  const seen = new Set(live.map((t) => t.id));
+  const out = [...live, ...archived.filter((t) => !seen.has(t.id) && (seen.add(t.id), true))];
+  return out.sort((a, b) => (a.createdAt === b.createdAt ? (a.id < b.id ? 1 : a.id > b.id ? -1 : 0) : a.createdAt < b.createdAt ? 1 : -1));
+}
+/** How many rows "show merged / closed" reveals: the finished tasks of the live list plus the whole archive. */
+export const hiddenCount = (live: TaskRow[], archivedCount: number) => live.filter(isFinished).length + archivedCount;
 
 export function Dashboard() {
-  const tasks = useStore((s) => s.tasks);
+  const live = useStore((s) => s.tasks);
+  const archivedCount = useStore((s) => s.archivedCount);
   const toast = useStore((s) => s.toast);
   const [showDone, setShowDone] = useState(false);
   const [syncing, setSyncing] = useState(false);
-  const visible = tasks.filter((t) => showDone || !FINISHED.includes(t.status));
-  const hidden = tasks.length - visible.length;
+  // archive pages are not live: loaded when "show merged / closed" is turned on, dropped when it is turned off
+  const [archive, setArchive] = useState<{ rows: TaskRow[]; cursor: string | null; loading: boolean }>({ rows: [], cursor: null, loading: false });
+  const archiveGen = useRef(0);   // a page that arrives after the toggle changed belongs to a dropped archive view
+  const loadArchive = async (before: string | null) => {
+    const gen = archiveGen.current;
+    setArchive((a) => ({ ...a, loading: true }));
+    try {
+      const r = await api.archivedTasks(before);
+      if (gen === archiveGen.current) setArchive((a) => ({ rows: before ? mergeTaskRows(a.rows, r.tasks) : r.tasks, cursor: r.nextCursor, loading: false }));
+    } catch (e) { if (gen === archiveGen.current) setArchive((a) => ({ ...a, loading: false })); toast((e as Error).message, 'error'); }
+  };
+  const toggleDone = (on: boolean) => { archiveGen.current++; setShowDone(on); setArchive({ rows: [], cursor: null, loading: false }); if (on) void loadArchive(null); };
+  const tasks = showDone ? mergeTaskRows(live, archive.rows) : live;
+  const visible = showDone ? tasks : tasks.filter((t) => !isFinished(t));
+  const hidden = hiddenCount(live, archivedCount);
   const syncNow = async () => {
     setSyncing(true);
     try { const r = await api.sync(); toast(r.changes.length ? r.changes.map((c) => `${c.title}: ${c.change}`).join('; ') : `checked ${r.checked} task(s), nothing changed`); if (r.errors.length) toast(r.errors.join('; '), 'error'); }
@@ -45,7 +71,7 @@ export function Dashboard() {
     <>
       <NewTaskForm />
       <div className="card">
-        <div className="row"><h3 className="grow" style={{ margin: 0 }}>Tasks</h3><button disabled={syncing} onClick={syncNow} title="check PR states and merged branches on GitHub now (also runs in the background)">{syncing ? 'syncing…' : 'Sync with GitHub'}</button><label className="small muted"><input type="checkbox" style={{ width: 'auto' }} checked={showDone} onChange={(e) => setShowDone(e.target.checked)} /> show merged / closed{hidden ? ` (${hidden})` : ''}</label></div>
+        <div className="row"><h3 className="grow" style={{ margin: 0 }}>Tasks</h3><button disabled={syncing} onClick={syncNow} title="check PR states and merged branches on GitHub now (also runs in the background)">{syncing ? 'syncing…' : 'Sync with GitHub'}</button><label className="small muted"><input type="checkbox" style={{ width: 'auto' }} checked={showDone} onChange={(e) => toggleDone(e.target.checked)} /> show merged / closed{hidden ? ` (${hidden})` : ''}</label></div>
         <table><thead><tr><th>Task</th><th>Status</th><th className="hide-sm">Phase</th><th>Cost</th><th className="hide-sm">Age</th></tr></thead>
           <tbody>{visible.map((t) => (
             <tr key={t.id}>
@@ -55,8 +81,9 @@ export function Dashboard() {
               <td><Money v={t.totalCostUsd} /></td>
               <td className="hide-sm muted small">{ago(t.createdAt)}</td>
             </tr>))}
-            {visible.length === 0 && <tr><td colSpan={5} className="muted">no tasks</td></tr>}
+            {visible.length === 0 && <tr><td colSpan={5} className="muted">{archive.loading ? 'loading…' : 'no tasks'}</td></tr>}
           </tbody></table>
+        {showDone && archive.cursor && <div className="row" style={{ marginTop: 8 }}><button disabled={archive.loading} onClick={() => void loadArchive(archive.cursor)}>{archive.loading ? 'loading…' : 'load older finished tasks'}</button></div>}
       </div>
     </>
   );

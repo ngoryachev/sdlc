@@ -254,14 +254,14 @@ describe('snapshot cut: eventId on GET /api/tasks and GET /api/hil', () => {
   it('is 0, a number, before any event', async () => {
     const app = plainApp('cut-empty');
     const hono = mount(app);
-    expect(await (await hono.request('/api/tasks')).json()).toEqual({ tasks: [], eventId: 0 });
+    expect(await (await hono.request('/api/tasks')).json()).toEqual({ tasks: [], archivedCount: 0, eventId: 0 });
     expect(await (await hono.request('/api/hil')).json()).toEqual({ requests: [], eventId: 0 });
   });
 
   it('equals the last event id, next to the unchanged payload', async () => {
     const { app, task, hono } = await withOpenHil();
     const t = await (await hono.request('/api/tasks')).json() as { tasks: Record<string, unknown>[]; eventId: number };
-    expect(Object.keys(t).sort()).toEqual(['eventId', 'tasks']);
+    expect(Object.keys(t).sort()).toEqual(['archivedCount', 'eventId', 'tasks']);
     expect(t.eventId).toBe(app.events.lastId());
     expect(t.eventId).toBeGreaterThan(0);
     expect(t.tasks).toHaveLength(1);
@@ -284,7 +284,7 @@ describe('snapshot cut: eventId on GET /api/tasks and GET /api/hil', () => {
     const hit = await (await hono.request(`/api/tasks?status=${status}`)).json() as { tasks: { id: string }[]; eventId: number };
     expect(hit.tasks.map((x) => x.id)).toEqual([task.id]);
     const miss = await (await hono.request('/api/tasks?status=merged')).json() as { tasks: unknown[]; eventId: number };
-    expect(miss).toEqual({ tasks: [], eventId: app.events.lastId() });
+    expect(miss).toEqual({ tasks: [], archivedCount: 0, eventId: app.events.lastId() });
   });
 });
 

@@ -1,4 +1,5 @@
 import type { ClaudeQuota, HilRequest, SdlcEvent, Task } from '@sdlc/shared';
+import { toTaskSummary } from '@sdlc/shared';
 import type { HilRow, TaskRow } from './api.js';
 import type { Applies } from './eventSync.js';
 
@@ -21,9 +22,11 @@ export const ALL_SLICES: Applies<Slice> = { tasks: true, hil: true, quota: true 
  */
 export function reduceEvent(s: LiveState, e: SdlcEvent, applies: Applies<Slice> = ALL_SLICES): LiveState {
   let { tasks, hil, quota } = s;
-  const upsertTask = (task: Task, patch: Partial<TaskRow> = {}) => {
+  // the event carries a full Task; only its summary enters the list, so prompts and the like never reach the store
+  const upsertTask = (task: Task) => {
     const i = tasks.findIndex((x) => x.id === task.id);
-    const row: TaskRow = { ...(i >= 0 ? tasks[i]! : { openHil: 0, currentPhase: null }), ...task, ...patch } as TaskRow;
+    const prev = i >= 0 ? tasks[i]! : null;
+    const row: TaskRow = toTaskSummary(task, { openHil: prev?.openHil ?? 0, currentPhase: prev?.currentPhase ?? null });
     tasks = i >= 0 ? tasks.map((x, j) => (j === i ? row : x)) : [row, ...tasks];
   };
   const bumpOpenHil = (taskId: string, by: number) => { tasks = tasks.map((t) => (t.id === taskId ? { ...t, openHil: Math.max(0, t.openHil + by) } : t)); };

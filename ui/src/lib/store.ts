@@ -14,6 +14,8 @@ export interface LoadResult { cuts: Cuts<Slice>; applied: SdlcEvent[] }
 interface State {
   conn: Conn;
   tasks: TaskRow[];
+  /** How many tasks the server keeps out of `tasks` as archived, as of the last snapshot load. */
+  archivedCount: number;
   hil: HilRow[];
   /** Where a reconnect resumes (`since`): every slice holds every event up to it. */
   lastEventId: number;
@@ -49,7 +51,7 @@ function storedLang(): TranslateLang {
 const RAW_KEEP = 500;
 
 export const useStore = create<State>((set, get) => ({
-  conn: 'connecting', tasks: [], hil: [], lastEventId: 0, cuts: {}, streamPos: 0, rawEvents: [], quota: null, toasts: [],
+  conn: 'connecting', tasks: [], archivedCount: 0, hil: [], lastEventId: 0, cuts: {}, streamPos: 0, rawEvents: [], quota: null, toasts: [],
   readingLang: storedLang(),
   setReadingLang: (readingLang) => { try { localStorage.setItem(LANG_KEY, readingLang); } catch { /* private mode */ } set({ readingLang }); },
   setConn: (conn) => set({ conn }),
@@ -63,7 +65,7 @@ export const useStore = create<State>((set, get) => ({
     let live: LiveState = { tasks: t.tasks, hil: h.requests, quota: q.quota ?? get().quota };
     for (const { e, applies } of plan.items) live = reduceEvent(live, e, applies);
     const applied = plan.items.map((i) => i.e);
-    set((s) => ({ ...live, cuts, streamPos: plan.pos, lastEventId: plan.lastEventId, rawEvents: [...s.rawEvents.filter((x) => !applied.some((a) => a.id === x.id)), ...applied].slice(-RAW_KEEP) }));
+    set((s) => ({ ...live, archivedCount: t.archivedCount ?? 0, cuts, streamPos: plan.pos, lastEventId: plan.lastEventId, rawEvents: [...s.rawEvents.filter((x) => !applied.some((a) => a.id === x.id)), ...applied].slice(-RAW_KEEP) }));
     return { cuts, applied };
   },
   applyEvent: (e) => {

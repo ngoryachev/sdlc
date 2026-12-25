@@ -1,6 +1,6 @@
 import type { DatabaseSync } from 'node:sqlite';
-import type { HilRequest, OwnReview, PhaseRun, PipelineRun, Task } from '@sdlc/shared';
-import { OWN_REVIEWS } from '@sdlc/shared';
+import type { HilRequest, OwnReview, PhaseRun, PipelineRun, Task, TaskSummary } from '@sdlc/shared';
+import { FINISHED_STATUSES, OWN_REVIEWS } from '@sdlc/shared';
 
 import type { SQLInputValue } from 'node:sqlite';
 type Row = Record<string, unknown>;
@@ -12,6 +12,23 @@ const pj = <T>(s: unknown, fallback: T): T => { if (typeof s !== 'string') retur
 
 /** One firing of an automation rule: the rule fired for this event and started this task. Never deleted. */
 export interface LedgerEntry { automation: string; eventKey: string; taskId: string; createdAt: string }
+/**
+ * Which tasks a list query covers. `live`: every task but the archived ones (a `FINISHED_STATUSES` task whose
+ * `updated_at` is before `cutoff`); `archive`: only those; `all`: every task, no window.
+ */
+export type TaskScope = 'live' | 'archive' | 'all';
+export interface TaskSummaryQuery {
+  scope: TaskScope;
+  /** ISO time: a finished task updated before it is archived. */
+  cutoff: string;
+  status?: string[];
+  /** Keyset position: rows strictly after it in `(created_at DESC, id DESC)` order. */
+  before?: { createdAt: string; id: string };
+  /** Page size; one row more is read to tell whether there is a next page. No limit = every row. */
+  limit?: number;
+}
+const ARCHIVED_SQL = `(status IN (${FINISHED_STATUSES.map(() => '?').join(',')}) AND updated_at < ?)`;
+const SUMMARY_COLS = 'id, title, status, repo_path, repo_slug, base_branch, branch, pipeline_name, total_cost_usd, pr_url, pr_number, pr_author, review_decision, own_review, jira_key, created_at, updated_at';
 const rowToLedger = (r: Row): LedgerEntry => ({ automation: r.automation as string, eventKey: r.event_key as string, taskId: r.task_id as string, createdAt: r.created_at as string });
 
 export class Store {
@@ -38,6 +55,50 @@ export class Store {
       : this.db.prepare('SELECT * FROM tasks ORDER BY created_at DESC').all();
     return (rows as Row[]).map(rowToTask);
   }
+  /**
+   * List rows for `GET /api/tasks`: only the summary columns, with `openHil` and `currentPhase` read in one query
+   * each for the whole page (no snapshot is parsed in JS). `more`: a limited query had rows past this page.
+   */
+  listTaskSummaries(q: TaskSummaryQuery): { tasks: TaskSummary[]; more: boolean } {
+    const where: string[] = []; const args: SQLInputValue[] = [];
+    if (q.scope !== 'all') { where.push(q.scope === 'archive' ? ARCHIVED_SQL : `NOT ${ARCHIVED_SQL}`); args.push(...FINISHED_STATUSES, q.cutoff); }
+    if (q.status?.length) { where.push(`status IN (${q.status.map(() => '?').join(',')})`); args.push(...q.status); }
+    if (q.before) { where.push('(created_at < ? OR (created_at = ? AND id < ?))'); args.push(q.before.createdAt, q.before.createdAt, q.before.id); }
+    let sql = `SELECT ${SUMMARY_COLS} FROM tasks ${where.length ? 'WHERE ' + where.join(' AND ') : ''} ORDER BY created_at DESC, id DESC`;
+    if (q.limit !== undefined) { sql += ' LIMIT ?'; args.push(q.limit + 1); }
+    const rows = this.db.prepare(sql).all(...args) as Row[];
+    const more = q.limit !== undefined && rows.length > q.limit;
+    const page = more ? rows.slice(0, q.limit) : rows;
+    const ids = page.map((r) => r.id as string);
+    const hil = this.openHilCounts(ids); const phases = this.currentPhases(ids);
+    return { more, tasks: page.map((r) => ({
+      id: r.id as string, title: r.title as string, status: r.status as Task['status'], repoPath: r.repo_path as string, repoSlug: (r.repo_slug as string) ?? null,
+      baseBranch: r.base_branch as string, branch: r.branch as string, pipelineName: r.pipeline_name as string, totalCostUsd: r.total_cost_usd as number,
+      prUrl: (r.pr_url as string) ?? null, prNumber: (r.pr_number as number) ?? null, prAuthor: (r.pr_author as string) ?? null,
+      reviewDecision: (r.review_decision as string) ?? null, ownReview: ownReview(r.own_review), jiraKey: (r.jira_key as string) ?? null,
+      createdAt: r.created_at as string, updatedAt: r.updated_at as string,
+      openHil: hil.get(r.id as string) ?? 0, currentPhase: phases.get(r.id as string) ?? null,
+    })) };
+  }
+  /** How many tasks are archived at `cutoff` (see `TaskScope`), optionally only those with one of `status`. */
+  countArchivedTasks(cutoff: string, status?: string[]): number {
+    const byStatus = status?.length ? ` AND status IN (${status.map(() => '?').join(',')})` : '';
+    return (this.db.prepare(`SELECT COUNT(*) c FROM tasks WHERE ${ARCHIVED_SQL}${byStatus}`).get(...FINISHED_STATUSES, cutoff, ...(status ?? [])) as { c: number }).c;
+  }
+  /** Open HIL requests per task, for the given tasks; a task without one is absent. */
+  openHilCounts(ids: string[]): Map<string, number> {
+    if (!ids.length) return new Map();
+    const rows = this.db.prepare(`SELECT task_id, COUNT(*) c FROM hil_requests WHERE status='open' AND task_id IN (SELECT value FROM json_each(?)) GROUP BY task_id`).all(JSON.stringify(ids)) as { task_id: string; c: number }[];
+    return new Map(rows.map((r) => [r.task_id, r.c]));
+  }
+  /** Name of the phase at the cursor of each task's latest run (as `latestRunForTask` picks it); a task without one is absent. */
+  currentPhases(ids: string[]): Map<string, string> {
+    if (!ids.length) return new Map();
+    const rows = this.db.prepare(`SELECT task_id, CASE WHEN cursor >= 0 AND json_valid(pipeline_snapshot) THEN json_extract(pipeline_snapshot, '$.spec.phases[' || cursor || '].name') END AS phase
+      FROM (SELECT task_id, pipeline_snapshot, cursor, ROW_NUMBER() OVER (PARTITION BY task_id ORDER BY created_at DESC, rowid DESC) rn FROM pipeline_runs WHERE task_id IN (SELECT value FROM json_each(?)))
+      WHERE rn = 1`).all(JSON.stringify(ids)) as { task_id: string; phase: unknown }[];
+    return new Map(rows.filter((r) => typeof r.phase === 'string').map((r) => [r.task_id, r.phase as string]));
+  }
 
   // ---- runs
   insertRun(r: PipelineRun) {
@@ -48,7 +109,7 @@ export class Store {
   }
   getRun(id: string): PipelineRun | null { const r = this.db.prepare('SELECT * FROM pipeline_runs WHERE id=?').get(id) as Row | undefined; return r ? rowToRun(r) : null; }
   latestRunForTask(taskId: string): PipelineRun | null {
-    const r = this.db.prepare('SELECT * FROM pipeline_runs WHERE task_id=? ORDER BY created_at DESC LIMIT 1').get(taskId) as Row | undefined;
+    const r = this.db.prepare('SELECT * FROM pipeline_runs WHERE task_id=? ORDER BY created_at DESC, rowid DESC LIMIT 1').get(taskId) as Row | undefined;
     return r ? rowToRun(r) : null;
   }
 

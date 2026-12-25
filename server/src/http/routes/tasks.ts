@@ -9,6 +9,8 @@ import { diffAgainst } from '../../git/git.js';
 import { loadPipeline, roleOf } from '../../pipeline/loader.js';
 import { snapshot } from '../../engine/engine.js';
 import { taskLinks } from '../../engine/links.js';
+import { nowIso } from '../../store/ids.js';
+import { TASK_STATUSES, type ArchivedTaskListResponse, type TaskListResponse } from '@sdlc/shared';
 
 const Effort = z.enum(['low', 'medium', 'high', 'xhigh', 'max']);
 const ModelOverrides = z.record(z.string(), z.object({ model: z.string().optional(), effort: Effort.optional() }).strict()).nullable().optional();
@@ -18,16 +20,62 @@ const CreateTask = z.object({
   reviewMode: z.enum(['conceptual', 'line']).optional(), postReview: z.boolean().optional(), approveOnClean: z.boolean().optional(),
   branch: z.string().optional(), prNumber: z.number().int().positive().optional(), startAt: z.string().optional(), stopAfter: z.string().optional(), modelOverrides: ModelOverrides,
 });
+/**
+ * Query of `GET /tasks`. `archived=1` selects the archive (paged by `limit`/`before`); without it (or with
+ * `archived=0`) the list is every task but the archived ones, or, with `status`, exactly those statuses over all tasks.
+ */
+const ListQuery = z.object({
+  status: z.string().optional().transform((v, ctx) => {
+    const parts = (v ?? '').split(',').filter(Boolean);
+    const bad = parts.filter((p) => !(TASK_STATUSES as readonly string[]).includes(p));
+    if (bad.length) { ctx.addIssue({ code: 'custom', message: `unknown status: ${bad.join(', ')}` }); return z.NEVER; }
+    return parts.length ? parts : undefined;
+  }),
+  archived: z.enum(['1', 'true', '0', 'false']).optional().transform((v) => v === '1' || v === 'true'),
+  limit: z.string().regex(/^\d+$/, 'limit must be an integer').transform(Number).pipe(z.number().int().min(1).max(200)).optional(),
+  before: z.string().optional().transform((v, ctx) => {
+    if (v === undefined) return undefined;
+    const c = decodeCursor(v);
+    if (!c) { ctx.addIssue({ code: 'custom', message: 'malformed cursor' }); return z.NEVER; }
+    return c;
+  }),
+}).refine((q) => q.archived || (q.limit === undefined && q.before === undefined), { message: 'limit and before need archived=1' });
+
+/** Keyset cursor of the archive pages: the last row's `(createdAt, id)`, opaque to the client. */
+export function encodeCursor(c: { createdAt: string; id: string }): string { return Buffer.from(`${c.createdAt}\n${c.id}`, 'utf8').toString('base64url'); }
+export function decodeCursor(s: string): { createdAt: string; id: string } | null {
+  if (!/^[A-Za-z0-9_-]+$/.test(s)) return null;
+  const parts = Buffer.from(s, 'base64url').toString('utf8').split('\n');
+  if (parts.length !== 2) return null;
+  const [createdAt, id] = parts as [string, string];
+  if (!createdAt || !id || Number.isNaN(Date.parse(createdAt))) return null;
+  return { createdAt, id };
+}
+const DAY_MS = 86_400_000;
+
 export function tasksRoutes(app: App) {
   const r = new Hono();
   const { store, engine } = app;
   const mustTask = (id: string) => { const t = store.getTask(id); if (!t) throw new HttpError(404, 'task not found'); return t; };
 
-  // `eventId`: the snapshot cut (see EventBus.withEventCut); the handler stays synchronous so the cut is exact
+  // `eventId`: the snapshot cut (see EventBus.withEventCut); the handler stays synchronous, every read happens inside
+  // the cut, so the rows, the counts and the cut describe one moment
   r.get('/tasks', (c) => {
-    const status = c.req.query('status');
-    return c.json(app.events.withEventCut(() => ({
-      tasks: store.listTasks(status ? status.split(',') : undefined).map((t) => ({ ...t, openHil: store.openHilForTask(t.id).length, currentPhase: currentPhase(app, t.id) })),
+    const parsed = ListQuery.safeParse(c.req.query());
+    if (!parsed.success) throw new HttpError(400, parsed.error.issues.map((i) => (i.path.length ? `${i.path.join('.')}: ${i.message}` : i.message)).join('; '));
+    const q = parsed.data;
+    const cutoff = new Date(Date.parse(nowIso()) - app.config.archive_after_days * DAY_MS).toISOString();
+    if (q.archived) {
+      return c.json(app.events.withEventCut((): Omit<ArchivedTaskListResponse, 'eventId'> => {
+        const page = store.listTaskSummaries({ scope: 'archive', cutoff, status: q.status, before: q.before, limit: q.limit ?? 50 });
+        const last = page.tasks[page.tasks.length - 1];
+        return { tasks: page.tasks, nextCursor: page.more && last ? encodeCursor(last) : null, archivedCount: store.countArchivedTasks(cutoff, q.status) };
+      }));
+    }
+    return c.json(app.events.withEventCut((): Omit<TaskListResponse, 'eventId'> => ({
+      // an explicit status list keeps its meaning over every task, archive included; only the default list leaves the archive out
+      tasks: store.listTaskSummaries({ scope: q.status ? 'all' : 'live', cutoff, status: q.status }).tasks,
+      archivedCount: store.countArchivedTasks(cutoff),
     })));
   });
   r.post('/tasks', async (c) => {
@@ -148,11 +196,4 @@ function baseChain(app: App, t: { baseBranch: string; baseRemote: string | null;
     cur = owner.baseBranch;
   }
   return out;
-}
-
-function currentPhase(app: App, taskId: string): string | null {
-  const run = app.store.latestRunForTask(taskId);
-  if (!run) return null;
-  const spec = (run.pipelineSnapshot as { spec?: { phases?: { name: string }[] } })?.spec;
-  return spec?.phases?.[run.cursor]?.name ?? null;
 }

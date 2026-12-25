@@ -52,6 +52,9 @@ export const MIGRATIONS: string[] = [
   `ALTER TABLE tasks ADD COLUMN auto_answer_review INTEGER NOT NULL DEFAULT 0;`,
   `ALTER TABLE tasks ADD COLUMN own_review TEXT;
    ALTER TABLE tasks ADD COLUMN own_review_sha TEXT;`,
+  // the task list: the archive predicate (status, updated_at) and its keyset pages (created_at, id)
+  `CREATE INDEX tasks_status_updated ON tasks(status, updated_at);
+   CREATE INDEX tasks_created ON tasks(created_at, id);`,
 ];
 
 export const CURRENT_SCHEMA_VERSION = MIGRATIONS.length;

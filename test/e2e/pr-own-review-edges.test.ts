@@ -2,7 +2,7 @@ import { describe, it, expect } from 'vitest';
 import fs from 'node:fs';
 import path from 'node:path';
 import { Hono } from 'hono';
-import type { Task } from '@sdlc/shared';
+import type { Task, TaskSummary } from '@sdlc/shared';
 import { statusView } from '../../ui/src/pages/Dashboard.js';
 import { tasksRoutes } from '../../server/src/http/routes/tasks.js';
 import { FakeRunner } from '../fakes/fake-runner.js';
@@ -63,9 +63,11 @@ describe("a reviewer task's own verdict over HTTP", () => {
     expect(synced.errors).toEqual([]);
     expect(synced.changes).toMatchObject([{ taskId: id, change: 'your review: changes requested' }]);
 
-    const list = await (await hono.request('/api/tasks')).json() as { tasks: Task[] };
+    // list rows are TaskSummary: the verdict is there, the commit it sits on only on the task page
+    const list = await (await hono.request('/api/tasks')).json() as { tasks: TaskSummary[] };
     const row = list.tasks.find((t) => t.id === id)!;
-    expect(row).toMatchObject({ status: 'pr_open', ownReview: 'CHANGES_REQUESTED', ownReviewSha: await head(), reviewDecision: null });
+    expect(row).toMatchObject({ status: 'pr_open', ownReview: 'CHANGES_REQUESTED', reviewDecision: null });
+    expect(row).not.toHaveProperty('ownReviewSha');
     expect(statusView(row)).toMatchObject({ cls: 'reject', label: 'reject' });
 
     const page = await (await hono.request(`/api/tasks/${id}`)).json() as { task: Task; role: string };
