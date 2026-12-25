@@ -230,3 +230,54 @@ describe('archive_after_days in the config schema', () => {
     for (const v of [-1, 1.5, '7']) expect(ConfigSchema.safeParse({ archive_after_days: v }).success).toBe(false);
   });
 });
+
+describe('GET /api/tasks: edge cases (test phase)', () => {
+  it('an empty ?status= is the default list, not an empty filter', async () => {
+    const { app, get } = setup('empty-status');
+    app.store.insertTask(task('r', 'running'));
+    app.store.insertTask(task('old_m', 'merged', { updatedDaysAgo: 30 }));
+    const def = await get();
+    const empty = await get('?status=');
+    expect(empty.status).toBe(200);
+    expect(empty.body).toEqual(def.body);
+    expect(ids(empty.body.tasks)).toEqual(['r']);
+  });
+
+  it('currentPhase agrees with latestRunForTask when two runs share created_at (the later insert wins)', async () => {
+    const { app, get } = setup('run-tie');
+    app.store.insertTask(task('a', 'running'));
+    const spec = { spec: { phases: [{ name: 'refine' }, { name: 'plan' }, { name: 'implement' }] } };
+    const at = ago(1);
+    app.store.insertRun({ id: 'r_z', taskId: 'a', pipelineName: 'standard', pipelineSnapshot: spec, cursor: 0, loopCounts: {}, pendingResume: null, returnTo: null, status: 'succeeded', createdAt: at, updatedAt: at });
+    app.store.insertRun({ id: 'r_a', taskId: 'a', pipelineName: 'standard', pipelineSnapshot: spec, cursor: 1, loopCounts: {}, pendingResume: null, returnTo: null, status: 'running', createdAt: at, updatedAt: at });
+    const row = (await get()).body.tasks[0]!;
+    const run = app.store.latestRunForTask('a')!;
+    expect(run.id).toBe('r_a');
+    expect(row.currentPhase).toBe('plan');
+  });
+
+  it('keyset paging survives the archive changing between pages: no duplicates, a revived task leaves the archive', async () => {
+    const { app, get } = setup('pages-shift');
+    for (let i = 0; i < 6; i++) app.store.insertTask(task(`a${i}`, 'merged', { updatedDaysAgo: 30, createdAt: new Date(Date.UTC(2026, 0, 1, 0, 0, i)).toISOString() }));
+    const p1 = await get('?archived=1&limit=2');
+    expect(p1.body.tasks.map((t) => t.id)).toEqual(['a5', 'a4']);
+    // the cursor row is revived (updated now) and an older one is too: neither shows up again, nothing repeats
+    for (const id of ['a4', 'a2']) app.store.updateTask({ ...app.store.getTask(id)!, updatedAt: new Date().toISOString() });
+    const p2 = await get(`?archived=1&limit=2&before=${p1.body.nextCursor}`);
+    expect(p2.body.tasks.map((t) => t.id)).toEqual(['a3', 'a1']);
+    expect(p2.body.archivedCount).toBe(4);
+    const p3 = await get(`?archived=1&limit=2&before=${p2.body.nextCursor}`);
+    expect(p3.body.tasks.map((t) => t.id)).toEqual(['a0']);
+    expect(p3.body.nextCursor).toBeNull();
+    expect(ids((await get()).body.tasks)).toEqual(['a2', 'a4']);
+  });
+
+  it('a large archive_after_days ("practically never") archives nothing and does not fail', async () => {
+    const { app, get } = setup('cfg-big', { archive_after_days: 36500 });
+    app.store.insertTask(task('m', 'merged', { updatedDaysAgo: 3000 }));
+    const r = await get();
+    expect(r.status).toBe(200);
+    expect(ids(r.body.tasks)).toEqual(['m']);
+    expect(r.body.archivedCount).toBe(0);
+  });
+});
