@@ -233,6 +233,35 @@ describe('eventStream: reconnect', () => {
     expect(store.getState().lastEventId).toBe(5);
   });
 
+  it('a server whose ids restarted (since above hello.lastId) is reloaded, and its new low ids apply', async () => {
+    const es = await firstSync();                                 // lastEventId 10, cuts 8/9
+    notifyHil.mockClear();
+    es.onerror!();
+    await vi.advanceTimersByTimeAsync(2000);
+    await flush();
+    const es2 = last();
+    expect(es2.since).toBe(10);
+    es2.hello({ since: 10, lastId: 2, truncated: false });       // reset database: only 2 events so far
+    await flush();
+    expect(requested_('/api/tasks')).toBe(true);                  // reload, not a catch-up
+    es2.event(requested(3, 'n1', 'n'));                           // past the new cuts, arrives during the load
+    answer('/api/tasks', { tasks: [row('n', 0)], eventId: 2 });
+    answer('/api/hil', { requests: [], eventId: 2 });
+    answer('/api/quota', { quota: null });
+    await flush();
+    let s = store.getState();
+    expect(s.cuts).toEqual({ tasks: 2, hil: 2 });
+    expect(s.tasks).toEqual([expect.objectContaining({ id: 'n', openHil: 1 })]);
+    expect(s.hil.map((h) => h.id)).toEqual(['n1']);
+    expect(s.lastEventId).toBe(3);
+    expect(notifiedIds()).toEqual([3]);
+    es2.event(requested(4, 'n2', 'n'));                           // live, far below the old position 10
+    s = store.getState();
+    expect(s.tasks[0]!.openHil).toBe(2);
+    expect(s.lastEventId).toBe(4);
+    expect(notifiedIds()).toEqual([3, 4]);
+  });
+
   it('a failed snapshot load goes offline and the next connect syncs again', async () => {
     mod.startEventStream();
     await flush();
