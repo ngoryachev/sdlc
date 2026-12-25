@@ -92,7 +92,7 @@ export const ConfigSchema = z.object({
   auto_resume_on_restart: z.boolean().default(true),
   cleanup: z.enum(['on_pr', 'on_approve', 'never']).default('never'),   // never: no automatic removal when a pipeline ends (UI button / `sdlc cleanup`); on_pr (on_approve is a legacy synonym): also after Abort. A merge or a PR closed on GitHub removes the worktree whatever the policy; pr_open, succeeded and failed tasks keep theirs
   pr_feedback_from: z.enum(['collaborators', 'anyone']).default('collaborators'),
-  archive_after_days: z.number().int().min(0).default(7),   // a merged/closed/aborted task not updated for this long leaves the default task list (GET /api/tasks) for its archive (?archived=1)
+  archive_after_days: z.number().int().min(0).max(36500).default(7),   // a merged/closed/aborted task not updated for this long leaves the default task list (GET /api/tasks) for its archive (?archived=1); capped at 100 years so the cutoff stays a valid date
   env_allow: z.array(z.string()).default([]),
   git_author: z.string().default('SDLC <sdlc@local>'),
   repos: z.array(z.object({ name: z.string(), path: z.string(), gh_user: z.string().optional(), jira_url: z.string().optional(), files: RepoFilesSchema })).default([]),   // gh_user: GitHub account used for this repo; jira_url: Jira base URL (https://company.atlassian.net), turns an issue key into a link; files: see RepoFileSchema

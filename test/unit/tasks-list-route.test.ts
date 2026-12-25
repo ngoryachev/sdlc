@@ -224,10 +224,12 @@ describe('GET /api/tasks: bad parameters are 400, never 500', () => {
 });
 
 describe('archive_after_days in the config schema', () => {
-  it('is an integer >= 0, 7 by default', () => {
+  it('is an integer in 0..36500, 7 by default', () => {
     expect(ConfigSchema.parse({}).archive_after_days).toBe(7);
     expect(ConfigSchema.parse({ archive_after_days: 0 }).archive_after_days).toBe(0);
-    for (const v of [-1, 1.5, '7']) expect(ConfigSchema.safeParse({ archive_after_days: v }).success).toBe(false);
+    expect(ConfigSchema.parse({ archive_after_days: 36500 }).archive_after_days).toBe(36500);
+    // a value whose cutoff is no valid date would make every GET /api/tasks throw; it is refused at config load instead
+    for (const v of [-1, 1.5, '7', 36501, 999999999]) expect(ConfigSchema.safeParse({ archive_after_days: v }).success).toBe(false);
   });
 });
 
