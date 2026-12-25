@@ -3,11 +3,12 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { Hono } from 'hono';
 import { getCookie, setCookie } from 'hono/cookie';
-import { serveStatic } from '@hono/node-server/serve-static';
+import { compress } from 'hono/compress';
 import type { App } from '../app.js';
 import { HttpError } from '../engine/engine.js';
 import { sdlcRoot } from '../config/config.js';
 import { sseHandler } from './sse.js';
+import { mountUi } from './static.js';
 import { tasksRoutes } from './routes/tasks.js';
 import { hilRoutes } from './routes/hil.js';
 import { configRoutes } from './routes/config.js';
@@ -24,9 +25,13 @@ export function ensureToken(app: App): string {
   return app.config.server.token;
 }
 
-export function createHttpApp(app: App) {
+export function createHttpApp(app: App, opts: { uiDist?: string } = {}) {
   const token = ensureToken(app);
   const hono = new Hono();
+
+  // gzip/deflate for every response but the SSE stream: a compressed stream buffers, and events must reach the client right away
+  const gz = compress();
+  hono.use('*', (c, next) => c.req.path === '/api/events' ? next() : gz(c, next));
 
   hono.onError((err, c) => {
     // every failed request lands in the journal: a toast in the UI is gone in seconds
@@ -77,10 +82,9 @@ export function createHttpApp(app: App) {
   hono.route('/api', translateRoutes(app));
 
   // static UI (built) with SPA fallback
-  const uiDist = path.join(sdlcRoot(), 'ui', 'dist');
+  const uiDist = opts.uiDist ?? path.join(sdlcRoot(), 'ui', 'dist');
   if (fs.existsSync(uiDist)) {
-    hono.use('/*', serveStatic({ root: path.relative(process.cwd(), uiDist) || '.' }));
-    hono.get('*', (c) => c.html(fs.readFileSync(path.join(uiDist, 'index.html'), 'utf8')));
+    mountUi(hono, uiDist);
   } else {
     hono.get('/', (c) => c.text('sdlc server is running; UI is not built (run npm -w ui run build). API at /api'));
   }
