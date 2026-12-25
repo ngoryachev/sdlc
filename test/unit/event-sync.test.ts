@@ -1,12 +1,14 @@
 import { describe, it, expect, afterEach } from 'vitest';
 import type { HilRequest, SdlcEvent, Task } from '@sdlc/shared';
+import { toTaskSummary } from '@sdlc/shared';
 import { acceptLive, bufferEvent, decideOnHello, planFlush, resumeId, shouldNotifyHil, slicesFor, type Cuts } from '../../ui/src/lib/eventSync.js';
 import { ALL_SLICES, SLICES, reduceEvent, type LiveState, type Slice } from '../../ui/src/lib/eventReducer.js';
 import type { HilRow, TaskRow } from '../../ui/src/lib/api.js';
 import { useStore } from '../../ui/src/lib/store.js';
+import { hiddenCount, mergeTaskRows } from '../../ui/src/pages/Dashboard.js';
 
 const task = (id: string, patch: Partial<Task> = {}) => ({ id, title: id, status: 'running', totalCostUsd: 0, prUrl: null, prNumber: null, prAuthor: null, branch: `b/${id}`, ...patch }) as Task;
-const row = (id: string, openHil = 0, patch: Partial<Task> = {}): TaskRow => ({ ...task(id, patch), openHil, currentPhase: null });
+const row = (id: string, openHil = 0, patch: Partial<Task> = {}): TaskRow => toTaskSummary(task(id, patch), { openHil, currentPhase: null });
 const hilReq = (id: string, taskId: string) => ({ id, taskId, title: `hil ${id}`, summary: '', kind: 'question', status: 'open' }) as unknown as HilRequest;
 const hilRow = (id: string, taskId: string): HilRow => ({ ...hilReq(id, taskId), task: { id: taskId, title: taskId, status: 'waiting_hil', jiraUrl: null, branchUrl: null, prUrl: null, prNumber: null, prAuthor: null } });
 
@@ -162,6 +164,41 @@ describe('reduceEvent: openHil stays exact', () => {
 });
 
 /** The real store wiring: loadAll installs the snapshot with its cuts and flushes the buffer; applyEvent filters live frames. */
+describe('task rows stay summaries', () => {
+  const full = (id: string, patch: Partial<Task> = {}): Task => ({ ...task(id, patch), initialPrompt: 'heavy prompt', refinedPrompt: 'refined', worktreePath: '/wt', prFeedbackSeen: ['c1', 'c2'], modelOverrides: { '*': { model: 'm' } }, prFeedbackCursor: null, prHeadSha: 'abc', reviewDecisionSha: null, ownReviewSha: null }) as Task;
+  it('a task.updated event with a full Task leaves a row without prompts, keeping openHil and currentPhase', () => {
+    const before: LiveState = { tasks: [{ ...row('t1', 2), currentPhase: 'implement' }], hil: [], quota: null };
+    const s = reduceEvent(before, mk(5, 'task.updated', { task: full('t1', { title: 'renamed' }) }, 't1'));
+    const r = s.tasks[0]! as unknown as Record<string, unknown>;
+    expect(r).toMatchObject({ id: 't1', title: 'renamed', openHil: 2, currentPhase: 'implement' });
+    for (const k of ['initialPrompt', 'refinedPrompt', 'worktreePath', 'prFeedbackSeen', 'modelOverrides', 'prHeadSha']) expect(r).not.toHaveProperty(k);
+  });
+  it('a task.created event adds a summary row with no open HIL and no phase', () => {
+    const s = reduceEvent({ tasks: [], hil: [], quota: null }, mk(6, 'task.created', { task: full('t2') }, 't2'));
+    expect(s.tasks).toHaveLength(1);
+    expect(s.tasks[0]).toMatchObject({ id: 't2', openHil: 0, currentPhase: null });
+    expect(s.tasks[0]).not.toHaveProperty('initialPrompt');
+  });
+});
+
+describe('Dashboard: live list merged with archive pages', () => {
+  const at = (id: string, createdAt: string, patch: Partial<Task> = {}) => row(id, 0, { createdAt, ...patch });
+  it('one row per id, the live row wins, newest createdAt first with ties by id', () => {
+    const live = [at('b', '2026-01-03', { status: 'running' }), at('x', '2026-01-01', { status: 'merged', title: 'live x' })];
+    const archived = [at('x', '2026-01-01', { status: 'merged', title: 'stale x' }), at('a', '2026-01-02', { status: 'closed' }), at('c', '2026-01-02', { status: 'aborted' })];
+    const out = mergeTaskRows(live, archived);
+    expect(out.map((t) => t.id)).toEqual(['b', 'c', 'a', 'x']);
+    expect(out.find((t) => t.id === 'x')!.title).toBe('live x');
+    // a second page overlapping the first (the boundary moved) adds nothing twice
+    expect(mergeTaskRows(out, archived).map((t) => t.id)).toEqual(['b', 'c', 'a', 'x']);
+  });
+  it('the hidden count is the finished tasks of the live list plus the whole archive', () => {
+    const live = [row('r', 0, { status: 'running' }), row('m', 0, { status: 'merged' }), row('c', 0, { status: 'closed' }), row('f', 0, { status: 'failed' }), row('s', 0, { status: 'succeeded' })];
+    expect(hiddenCount(live, 7)).toBe(9);
+    expect(hiddenCount([], 0)).toBe(0);
+  });
+});
+
 describe('store: loadAll and applyEvent over the snapshot contract', () => {
   const realFetch = globalThis.fetch;
   afterEach(() => { globalThis.fetch = realFetch; useStore.setState({ tasks: [], hil: [], quota: null, cuts: {}, streamPos: 0, lastEventId: 0, rawEvents: [] }); });
@@ -173,7 +210,7 @@ describe('store: loadAll and applyEvent over the snapshot contract', () => {
   };
 
   it('applies only buffered events past each cut, sets lastEventId, then drops stale and duplicate live frames', async () => {
-    serve({ '/tasks': { tasks: [row('t1', 1, { status: 'waiting_hil' })], eventId: 10 }, '/hil': { requests: [hilRow('h1', 't1')], eventId: 10 }, '/quota': { quota: null } });
+    serve({ '/tasks': { tasks: [row('t1', 1, { status: 'waiting_hil' })], archivedCount: 4, eventId: 10 }, '/hil': { requests: [hilRow('h1', 't1')], eventId: 10 }, '/quota': { quota: null } });
     const buffered = [status(9, 't1', 'running'), requested(10, 'h1', 't1'), status(11, 't1', 'implementing'), status(11, 't1', 'implementing')];
     const res = await useStore.getState().loadAll(() => buffered);
     expect(res!.cuts).toEqual({ tasks: 10, hil: 10 });
@@ -183,6 +220,7 @@ describe('store: loadAll and applyEvent over the snapshot contract', () => {
     expect(s.hil.map((h) => h.id)).toEqual(['h1']);
     expect(s.lastEventId).toBe(11);
     expect(s.rawEvents.map((e) => e.id)).toEqual([11]);
+    expect(s.archivedCount).toBe(4);
 
     expect(useStore.getState().applyEvent(status(11, 't1', 'implementing'))).toBe(false);   // duplicate
     expect(useStore.getState().applyEvent(requested(12, 'h2', 't1'))).toBe(true);

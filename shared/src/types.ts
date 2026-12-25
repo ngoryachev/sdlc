@@ -3,6 +3,9 @@ export type PhaseType = 'claude' | 'shell' | 'hil' | 'git';
 export type TaskStatus =
   | 'created' | 'running' | 'waiting_hil' | 'paused' | 'pr_open' | 'succeeded' | 'merged' | 'closed' | 'failed' | 'aborted';
 
+/** Every task status, for validating one that arrives as text. */
+export const TASK_STATUSES = ['created', 'running', 'waiting_hil', 'paused', 'pr_open', 'succeeded', 'merged', 'closed', 'failed', 'aborted'] as const satisfies readonly TaskStatus[];
+
 /** Statuses of tasks whose work is over: delivered (merged), dropped (closed) or cancelled (aborted). */
 export const FINISHED_STATUSES: readonly TaskStatus[] = ['merged', 'closed', 'aborted'];
 /** Statuses in which a pipeline is still active. */
@@ -72,6 +75,56 @@ export interface Task {
   createdAt: string;
   updatedAt: string;
 }
+
+/**
+ * A row of `GET /api/tasks`: the fields the task list, the task page and the HIL list read, nothing more. Prompts,
+ * the PR-feedback bookkeeping and model overrides stay on `GET /api/tasks/:id` and in the `task.*` event payloads.
+ */
+export interface TaskSummary {
+  id: string;
+  title: string;
+  status: TaskStatus;
+  repoPath: string;
+  repoSlug: string | null;
+  baseBranch: string;
+  branch: string;
+  pipelineName: string;
+  totalCostUsd: number;
+  prUrl: string | null;
+  prNumber: number | null;
+  prAuthor: string | null;
+  reviewDecision: string | null;
+  ownReview: OwnReview | null;
+  jiraKey: string | null;
+  createdAt: string;
+  updatedAt: string;
+  /** Open HIL requests of the task. */
+  openHil: number;
+  /** Phase at the cursor of the task's latest run; null without a run. */
+  currentPhase: string | null;
+}
+
+/**
+ * A task reduced to its list row. An explicit pick, not a spread: a field added to `Task` later does not reach the
+ * list (or the UI store) until it is added here.
+ */
+export function toTaskSummary(t: Task, extra: { openHil: number; currentPhase: string | null }): TaskSummary {
+  return {
+    id: t.id, title: t.title, status: t.status, repoPath: t.repoPath, repoSlug: t.repoSlug, baseBranch: t.baseBranch, branch: t.branch,
+    pipelineName: t.pipelineName, totalCostUsd: t.totalCostUsd, prUrl: t.prUrl, prNumber: t.prNumber, prAuthor: t.prAuthor,
+    reviewDecision: t.reviewDecision, ownReview: t.ownReview, jiraKey: t.jiraKey, createdAt: t.createdAt, updatedAt: t.updatedAt,
+    openHil: extra.openHil, currentPhase: extra.currentPhase,
+  };
+}
+
+/**
+ * `GET /api/tasks` (no `archived`): every task except the archived ones (a `FINISHED_STATUSES` task not updated for
+ * `archive_after_days`), not paginated; with `status=` exactly those statuses over all tasks, archived included.
+ * `archivedCount`: how many tasks are archived in total, whatever `status` says (with `archived=1`: only those with one of `status`).
+ */
+export interface TaskListResponse { tasks: TaskSummary[]; archivedCount: number; eventId: number }
+/** `GET /api/tasks?archived=1`: one page of archived tasks, newest `createdAt` first; `nextCursor` is the `before` of the next page, null on the last one. */
+export interface ArchivedTaskListResponse extends TaskListResponse { nextCursor: string | null }
 
 export type RunStatus = 'running' | 'waiting_hil' | 'paused' | 'succeeded' | 'failed' | 'aborted';
 

@@ -1,4 +1,4 @@
-import type { ClaudeQuota, EffortLevel, HilRequest, HilResponse, ModelOverrides, PhaseRun, PipelineRun, Task, TaskRole, TranslateLang, WithEventCut } from '@sdlc/shared';
+import type { ArchivedTaskListResponse, ClaudeQuota, EffortLevel, HilRequest, HilResponse, ModelOverrides, PhaseRun, PipelineRun, Task, TaskListResponse, TaskRole, TaskSummary, TranslateLang, WithEventCut } from '@sdlc/shared';
 
 export class ApiError extends Error { constructor(public status: number, message: string, public body: unknown) { super(message); } }
 
@@ -10,7 +10,8 @@ async function req<T>(method: string, path: string, body?: unknown): Promise<T> 
 }
 const text = async (path: string) => { const r = await fetch(`/api${path}`); if (!r.ok) throw new ApiError(r.status, r.statusText, null); return r.text(); };
 
-export type TaskRow = Task & { openHil: number; currentPhase: string | null };
+/** A task list row: the narrow summary the server sends, never a full Task (no prompts). */
+export type TaskRow = TaskSummary;
 export type HilRow = HilRequest & { task: { id: string; title: string; status: string; jiraUrl: string | null; branchUrl: string | null; prUrl: string | null; prNumber: number | null; prAuthor: string | null } };
 export interface BaseChainItem { branch: string; taskId?: string; title?: string; status?: string }
 export interface TaskChild { id: string; title: string; status: string; branch: string; prUrl: string | null; prNumber: number | null; prAuthor: string | null }
@@ -56,8 +57,10 @@ export const api = {
   updateAutomation: (name: string, rule: Omit<Automation, 'name'>) => req<AutomationRow>('PUT', `/automations/${encodeURIComponent(name)}`, rule),
   deleteAutomation: (name: string) => req<{ ok: boolean }>('DELETE', `/automations/${encodeURIComponent(name)}`),
   automationLedger: (name: string) => req<{ entries: LedgerEntry[] }>('GET', `/automations/${encodeURIComponent(name)}/ledger`),
-  /** `eventId`: the snapshot cut, apply only events with a larger id over this list. */
-  tasks: (status?: string) => req<WithEventCut<{ tasks: TaskRow[] }>>('GET', `/tasks${status ? `?status=${status}` : ''}`),
+  /** Every task but the archived ones (old merged/closed/aborted); `archivedCount` says how many those are. `eventId`: the snapshot cut, apply only events with a larger id over this list. */
+  tasks: (status?: string) => req<TaskListResponse>('GET', `/tasks${status ? `?status=${status}` : ''}`),
+  /** One page of archived tasks, newest first; pass the previous page's `nextCursor` as `before`. */
+  archivedTasks: (before?: string | null, limit = 50) => req<ArchivedTaskListResponse>('GET', `/tasks?archived=1&limit=${limit}${before ? `&before=${encodeURIComponent(before)}` : ''}`),
   task: (id: string) => req<TaskDetail>('GET', `/tasks/${id}`),
   createTask: (b: { prompt?: string; repoPath: string; pipeline?: string; baseRemote?: string | null; baseBranch?: string; reviewMode?: string; approveOnClean?: boolean; branch?: string; prNumber?: number; startAt?: string; stopAfter?: string; modelOverrides?: ModelOverrides | null }) => req<Task>('POST', '/tasks', b),
   control: (id: string, action: 'pause' | 'resume' | 'abort' | 'retry', body?: unknown) => req<Task>('POST', `/tasks/${id}/${action}`, body),

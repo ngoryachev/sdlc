@@ -62,9 +62,10 @@ describe('HTTP compression', () => {
     expect(res.headers.get('content-encoding')).toBeNull();
     const plain = await body(res);
     expect(plain.length).toBeGreaterThan(1024);
-    const { tasks } = JSON.parse(plain.toString('utf8')) as { tasks: Array<{ id: string; status: string; initialPrompt: string }> };
+    const { tasks } = JSON.parse(plain.toString('utf8')) as { tasks: Array<{ id: string; status: string; title: string }> };
     expect(tasks).toHaveLength(3);
-    for (const t of tasks) { expect(typeof t.status).toBe('string'); expect(t.initialPrompt).toMatch(/^task \d long prompt/); }
+    // list rows are TaskSummary: the prompt stays on GET /api/tasks/:id
+    for (const t of tasks) { expect(typeof t.status).toBe('string'); expect(typeof t.title).toBe('string'); expect(t).not.toHaveProperty('initialPrompt'); }
 
     const gz = await get('/api/tasks', { ...AUTH, ...GZIP });
     expect(gz.headers.get('content-encoding')).toBe('gzip');
