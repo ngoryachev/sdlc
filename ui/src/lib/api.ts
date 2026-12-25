@@ -1,4 +1,4 @@
-import type { ClaudeQuota, EffortLevel, HilRequest, HilResponse, ModelOverrides, PhaseRun, PipelineRun, Task, TaskRole, TranslateLang } from '@sdlc/shared';
+import type { ClaudeQuota, EffortLevel, HilRequest, HilResponse, ModelOverrides, PhaseRun, PipelineRun, Task, TaskRole, TranslateLang, WithEventCut } from '@sdlc/shared';
 
 export class ApiError extends Error { constructor(public status: number, message: string, public body: unknown) { super(message); } }
 
@@ -56,7 +56,8 @@ export const api = {
   updateAutomation: (name: string, rule: Omit<Automation, 'name'>) => req<AutomationRow>('PUT', `/automations/${encodeURIComponent(name)}`, rule),
   deleteAutomation: (name: string) => req<{ ok: boolean }>('DELETE', `/automations/${encodeURIComponent(name)}`),
   automationLedger: (name: string) => req<{ entries: LedgerEntry[] }>('GET', `/automations/${encodeURIComponent(name)}/ledger`),
-  tasks: (status?: string) => req<{ tasks: TaskRow[] }>('GET', `/tasks${status ? `?status=${status}` : ''}`),
+  /** `eventId`: the snapshot cut, apply only events with a larger id over this list. */
+  tasks: (status?: string) => req<WithEventCut<{ tasks: TaskRow[] }>>('GET', `/tasks${status ? `?status=${status}` : ''}`),
   task: (id: string) => req<TaskDetail>('GET', `/tasks/${id}`),
   createTask: (b: { prompt?: string; repoPath: string; pipeline?: string; baseRemote?: string | null; baseBranch?: string; reviewMode?: string; approveOnClean?: boolean; branch?: string; prNumber?: number; startAt?: string; stopAfter?: string; modelOverrides?: ModelOverrides | null }) => req<Task>('POST', '/tasks', b),
   control: (id: string, action: 'pause' | 'resume' | 'abort' | 'retry', body?: unknown) => req<Task>('POST', `/tasks/${id}/${action}`, body),
@@ -69,9 +70,12 @@ export const api = {
   artifacts: (id: string) => req<{ artifacts: { name: string; size: number }[] }>('GET', `/tasks/${id}/artifacts`),
   artifact: (id: string, name: string) => text(`/tasks/${id}/artifacts/${encodeURIComponent(name)}`),
   transcript: (phaseRunId: string, from = 0, limit = 500) => req<{ lines: unknown[]; next: number; eof: boolean }>('GET', `/phase-runs/${phaseRunId}/transcript?from=${from}&limit=${limit}`),
-  hil: (status = 'open') => req<{ requests: HilRow[] }>('GET', `/hil?status=${status}`),
+  /** `eventId`: the snapshot cut, apply only events with a larger id over this list. */
+  hil: (status = 'open') => req<WithEventCut<{ requests: HilRow[] }>>('GET', `/hil?status=${status}`),
   hilOne: (id: string) => req<HilRow>('GET', `/hil/${id}`),
   respond: (id: string, r: HilResponse) => req<HilRequest>('POST', `/hil/${id}/respond`, r),
+  /** The last event id (0 with no events): where a stream opened before a snapshot load starts. */
+  eventsLast: () => req<{ id: number }>('GET', '/events/last'),
   events: (since = 0, limit = 200) => req<{ events: unknown[] }>('GET', `/events/history?since=${since}&limit=${limit}`),
   repos: () => req<{ repos: RegisteredRepo[] }>('GET', '/repos'),
   githubRepos: (account?: string, fresh = false) => req<{ account: string | null; repos: GhRepoRow[] }>('GET', `/repos/github?${new URLSearchParams({ ...(account ? { account } : {}), ...(fresh ? { fresh: '1' } : {}) })}`),

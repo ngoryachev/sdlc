@@ -16,7 +16,8 @@ const Respond = z.object({
 
 export function hilRoutes(app: App) {
   const r = new Hono();
-  r.get('/hil', (c) => c.json({ requests: app.store.listHil({ status: c.req.query('status') ?? 'open', taskId: c.req.query('taskId') || undefined }).map((h) => ({ ...h, task: taskRef(app, h.taskId) })) }));
+  // `eventId`: the snapshot cut (see EventBus.withEventCut); the handler stays synchronous so the cut is exact
+  r.get('/hil', (c) => c.json(app.events.withEventCut(() => ({ requests: app.store.listHil({ status: c.req.query('status') ?? 'open', taskId: c.req.query('taskId') || undefined }).map((h) => ({ ...h, task: taskRef(app, h.taskId) })) }))));
   r.get('/hil/:id', (c) => { const h = app.store.getHil(c.req.param('id')); if (!h) throw new HttpError(404, 'hil not found'); return c.json({ ...h, task: taskRef(app, h.taskId) }); });
   r.post('/hil/:id/respond', async (c) => {
     const body = Respond.parse(await c.req.json());

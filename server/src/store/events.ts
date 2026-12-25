@@ -1,5 +1,5 @@
 import type { DatabaseSync } from 'node:sqlite';
-import type { EventPayloads, EventType, MessageFrame, SdlcEvent } from '@sdlc/shared';
+import type { EventPayloads, EventType, MessageFrame, SdlcEvent, WithEventCut } from '@sdlc/shared';
 import { nowIso } from './ids.js';
 
 export type EventListener = (e: SdlcEvent) => void;
@@ -29,11 +29,32 @@ export class EventBus {
 
   lastId(): number { return Number((this.db.prepare('SELECT COALESCE(MAX(id), 0) AS id FROM events').get() as { id: number }).id); }
 
+  /** Up to `limit` events after `since`, oldest first; `/api/events/history` and the CLI rely on this shape. */
   replay(since: number, taskId?: string, limit = 1000): SdlcEvent[] {
-    const rows = taskId
-      ? this.db.prepare('SELECT * FROM events WHERE id > ? AND task_id = ? ORDER BY id LIMIT ?').all(since, taskId, limit)
-      : this.db.prepare('SELECT * FROM events WHERE id > ? ORDER BY id LIMIT ?').all(since, limit);
-    return (rows as Record<string, unknown>[]).map(toEvent);
+    return this.replayPage(since, taskId, limit).events;
+  }
+
+  /**
+   * Like `replay`, plus whether more than `limit` events (of `taskId`, when given) follow `since`. Reads `limit + 1`
+   * rows with the same filter, so `truncated` never confuses "exactly `limit`" with "more than `limit`".
+   */
+  replayPage(since: number, taskId?: string, limit = 1000): { events: SdlcEvent[]; truncated: boolean } {
+    const rows = (taskId
+      ? this.db.prepare('SELECT * FROM events WHERE id > ? AND task_id = ? ORDER BY id LIMIT ?').all(since, taskId, limit + 1)
+      : this.db.prepare('SELECT * FROM events WHERE id > ? ORDER BY id LIMIT ?').all(since, limit + 1)) as Record<string, unknown>[];
+    const truncated = rows.length > limit;
+    return { events: (truncated ? rows.slice(0, limit) : rows).map(toEvent), truncated };
+  }
+
+  /**
+   * The snapshot contract for read endpoints: runs `read` and stamps its result with `eventId`, the last event id,
+   * read right after it with nothing in between. `read` must be synchronous (node:sqlite is): no event can be
+   * emitted between the two reads, so every event with `id <= eventId` is reflected in the state and none with a
+   * larger id is. A client applies only events with `id > eventId` over it. `eventId` is 0 with no events.
+   */
+  withEventCut<T extends object & { then?: never }>(read: () => T): WithEventCut<T> {
+    const state = read();
+    return { ...state, eventId: this.lastId() };
   }
 
   /** A task's events of the given types, oldest first: for callers that must tell what the task itself did (notifiers). */
