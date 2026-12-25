@@ -23,10 +23,12 @@ export function tasksRoutes(app: App) {
   const { store, engine } = app;
   const mustTask = (id: string) => { const t = store.getTask(id); if (!t) throw new HttpError(404, 'task not found'); return t; };
 
+  // `eventId`: the snapshot cut (see EventBus.withEventCut); the handler stays synchronous so the cut is exact
   r.get('/tasks', (c) => {
     const status = c.req.query('status');
-    const tasks = store.listTasks(status ? status.split(',') : undefined).map((t) => ({ ...t, openHil: store.openHilForTask(t.id).length, currentPhase: currentPhase(app, t.id) }));
-    return c.json({ tasks });
+    return c.json(app.events.withEventCut(() => ({
+      tasks: store.listTasks(status ? status.split(',') : undefined).map((t) => ({ ...t, openHil: store.openHilForTask(t.id).length, currentPhase: currentPhase(app, t.id) })),
+    })));
   });
   r.post('/tasks', async (c) => {
     const body = CreateTask.parse(await c.req.json());

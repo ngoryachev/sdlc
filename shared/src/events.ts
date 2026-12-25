@@ -54,3 +54,19 @@ export interface MessageFrame {
   line: number;
   sdk: unknown;
 }
+
+/**
+ * The snapshot contract: a state read together with the id of the last event it reflects. Every event with
+ * `id <= eventId` is already in the state, and no event with a larger id is. `0` when there are no events yet, never null.
+ */
+export type WithEventCut<T> = T & { eventId: SdlcEvent['id'] };
+
+/** The first frame of `/api/events`. */
+export interface SseHello {
+  /** The `since` the server replays from. */
+  since: number;
+  /** The last event id when the stream subscribed: replay frames have ids `<= lastId`, live ones `> lastId`. `0` with no events. */
+  lastId: SdlcEvent['id'];
+  /** More than the replay limit followed `since` (for this stream's `taskId`): the replay stops short of `lastId`. */
+  truncated: boolean;
+}
