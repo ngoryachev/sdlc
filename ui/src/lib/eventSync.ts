@@ -13,12 +13,12 @@
  * - resume id: the `since` to reconnect with so that no slice misses an event.
  */
 
+import type { SseHello } from '@sdlc/shared';
+
 export interface EventLike { id: number; type: string }
 /** Cut per slice; a slice missing here has no cut of its own. */
 export type Cuts<S extends string = string> = Partial<Record<S, number>>;
 export type Applies<S extends string = string> = Record<S, boolean>;
-/** The `hello` frame of `/api/events` (`SseHello` in @sdlc/shared). */
-export interface Hello { since: number; lastId: number; truncated: boolean }
 
 const cutValues = <S extends string>(cuts: Cuts<S>): number[] => Object.values(cuts).filter((v): v is number => typeof v === 'number');
 
@@ -85,11 +85,13 @@ export function planFlush<E extends EventLike, S extends string>(buffer: readonl
 
 /**
  * On `hello`: `sync` reloads the snapshot (and treats this connection's replay as superseded), `catchup` applies the
- * replay. Sync when the client has no state it can trust (first start, an interrupted or failed load) or when the
- * replay is truncated: the events it leaves out are `<= hello.lastId`, and a snapshot loaded after `hello` has them.
+ * replay. Sync when the client has no state it can trust (first start, an interrupted or failed load), when the
+ * replay is truncated (the events it leaves out are `<= hello.lastId`, and a snapshot loaded after `hello` has them),
+ * or when the server's last id is below the `since` asked for: its event ids started over (a reset database), so the
+ * client's cuts and stream position mean nothing there and would hide every new event.
  */
-export function decideOnHello(hello: Pick<Hello, 'truncated'>, o: { mustSync: boolean }): 'sync' | 'catchup' {
-  return o.mustSync || hello.truncated ? 'sync' : 'catchup';
+export function decideOnHello(hello: Pick<SseHello, 'truncated' | 'since' | 'lastId'>, o: { mustSync: boolean }): 'sync' | 'catchup' {
+  return o.mustSync || hello.truncated || hello.lastId < hello.since ? 'sync' : 'catchup';
 }
 
 /**

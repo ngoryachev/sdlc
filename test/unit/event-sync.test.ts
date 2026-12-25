@@ -89,9 +89,15 @@ describe('pre-load buffer', () => {
 
 describe('catch up vs reload', () => {
   it('reloads on first start and on a truncated replay, catches up otherwise', () => {
-    expect(decideOnHello({ truncated: false }, { mustSync: true })).toBe('sync');
-    expect(decideOnHello({ truncated: true }, { mustSync: false })).toBe('sync');
-    expect(decideOnHello({ truncated: false }, { mustSync: false })).toBe('catchup');
+    expect(decideOnHello({ truncated: false, since: 5, lastId: 9 }, { mustSync: true })).toBe('sync');
+    expect(decideOnHello({ truncated: true, since: 5, lastId: 2000 }, { mustSync: false })).toBe('sync');
+    expect(decideOnHello({ truncated: false, since: 5, lastId: 9 }, { mustSync: false })).toBe('catchup');
+    expect(decideOnHello({ truncated: false, since: 9, lastId: 9 }, { mustSync: false })).toBe('catchup');
+  });
+
+  it('reloads when the server\'s ids are below the since asked for (its database was reset)', () => {
+    expect(decideOnHello({ truncated: false, since: 500, lastId: 3 }, { mustSync: false })).toBe('sync');
+    expect(decideOnHello({ truncated: false, since: 500, lastId: 0 }, { mustSync: false })).toBe('sync');
   });
 
   it('a catch-up replay of events already taken is ignored', () => {

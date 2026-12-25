@@ -31,7 +31,8 @@ export function sseHandler(events: EventBus) {
         // still synchronous with the subscription: no emit can fall between it, lastId() and the replay read
         const lastId = events.lastId();
         const { events: replay, truncated } = events.replayPage(since, taskId);
-        const replayedUpTo = replay.length ? replay[replay.length - 1]!.id : since;
+        // queued ids are all > lastId; with an empty replay, a `since` above lastId (the database was reset) must not hide them
+        const replayedUpTo = replay.length ? replay[replay.length - 1]!.id : Math.min(since, lastId);
         const hello: SseHello = { since, lastId, truncated };
         await stream.writeSSE({ event: 'hello', data: JSON.stringify(hello), retry: 2000 });
         for (const e of replay) { if (closed) break; await stream.writeSSE({ id: String(e.id), event: e.type, data: JSON.stringify(e) }); }

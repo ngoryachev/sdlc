@@ -96,6 +96,18 @@ describe('GET /api/events: hello and replay', () => {
     await s.close();
   });
 
+  it('a since above the server\'s last id (a reset database) still gets live events', async () => {
+    const app = plainApp('future');
+    const hono = mount(app);
+    warn(app, 'a');
+    const s = await open(hono, '/api/events?since=500');
+    expect(await s.hello()).toMatchObject({ since: 500, lastId: 1, truncated: false });
+    const live = warn(app, 'live');
+    expect(live.id).toBeLessThan(500);
+    expect(Number((await s.next()).id)).toBe(live.id);
+    await s.close();
+  });
+
   it('exactly 1000 events after since: all replayed, not truncated', async () => {
     const app = plainApp('exact');
     const hono = mount(app);
