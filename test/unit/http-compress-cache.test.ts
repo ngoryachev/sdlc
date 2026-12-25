@@ -148,3 +148,45 @@ describe('Cache-Control on the UI', () => {
     }
   });
 });
+
+describe('compression edge cases', () => {
+  afterEach(() => { vi.unstubAllEnvs(); vi.restoreAllMocks(); });
+
+  it('leaves a Range (206) asset response uncompressed, with the immutable header', async () => {
+    const { get, uiDist } = setup();
+    const onDisk = fs.readFileSync(path.join(uiDist, 'assets', 'index-abc123.js'));
+    const res = await get('/assets/index-abc123.js', { ...GZIP, range: 'bytes=0-99' });
+    expect(res.status).toBe(206);
+    expect(res.headers.get('content-encoding')).toBeNull();
+    expect(res.headers.get('cache-control')).toBe(CACHE_IMMUTABLE);
+    expect((await body(res)).equals(onDisk.subarray(0, 100))).toBe(true);
+  });
+
+  it('answers HEAD on an asset without Content-Encoding, keeping the immutable header', async () => {
+    const { uiDist, app } = setup();
+    const hono = createHttpApp(app, { uiDist });
+    const res = await hono.request('/assets/index-abc123.js', { method: 'HEAD', headers: GZIP });
+    expect(res.status).toBe(200);
+    expect(res.headers.get('content-encoding')).toBeNull();
+    expect(res.headers.get('cache-control')).toBe(CACHE_IMMUTABLE);
+  });
+
+  it('uses deflate when that is all the client accepts, and nothing for an unsupported encoding', async () => {
+    const { get, uiDist } = setup();
+    const onDisk = fs.readFileSync(path.join(uiDist, 'assets', 'index-abc123.js'));
+    const df = await get('/assets/index-abc123.js', { 'accept-encoding': 'deflate' });
+    expect(df.headers.get('content-encoding')).toBe('deflate');
+    expect(zlib.inflateSync(await body(df)).equals(onDisk)).toBe(true);
+
+    const br = await get('/assets/index-abc123.js', { 'accept-encoding': 'br' });
+    expect(br.headers.get('content-encoding')).toBeNull();
+    expect((await body(br)).equals(onDisk)).toBe(true);
+  });
+
+  it('compresses /api/events/history (only the exact /api/events path is skipped)', async () => {
+    const { get } = setup();
+    const res = await get('/api/events/history', { ...AUTH, 'accept-encoding': 'gzip, deflate, br' });
+    expect(res.headers.get('content-encoding')).toBe('gzip');
+    await res.arrayBuffer();
+  });
+});
