@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { api, type GhAccount, type GhRepoRow, type RegisteredRepo } from '../lib/api.js';
 import { ago } from './Common.js';
+import { PathText } from './PathText.js';
 
 /** What the user picked: a cloned repository, a GitHub repository to clone, or a local path. */
 export interface RepoChoice { kind: 'registered' | 'github' | 'path'; name: string; path?: string; slug?: string; account?: string | null; defaultBranch?: string }
@@ -62,7 +63,7 @@ export function RepoPicker({ value, onChange }: { value: RepoChoice | null; onCh
           onBlur={() => { closeTimer.current = window.setTimeout(() => setOpen(false), 150); }}
           onChange={(e) => { setQ(e.target.value); if (!open) openFresh(); }}
         />
-        <select style={{ width: 'auto' }} value={account} onChange={(e) => setAccount(e.target.value)} title="GitHub account whose repositories are listed (and used to clone a new one)">
+        <select className="account-select" style={{ width: 'auto', flexShrink: 0 }} value={account} onChange={(e) => setAccount(e.target.value)} title="GitHub account whose repositories are listed (and used to clone a new one)">
           {accounts.map((a) => <option key={a.login} value={a.login}>{a.login}{a.active ? ' · gh default' : ''}</option>)}
           {accounts.length === 0 && <option value="">no gh accounts</option>}
         </select>
@@ -72,7 +73,7 @@ export function RepoPicker({ value, onChange }: { value: RepoChoice | null; onCh
           {regItems.length > 0 && <div className="group">cloned</div>}
           {regItems.map((r) => (
             <div key={r.path} className="opt" onClick={() => pick({ kind: 'registered', name: r.name, path: r.path, account: r.ghUser })}>
-              <b>{r.name}</b>{r.ghUser && <span className="chip">{r.ghUser}</span>}{!r.exists && <span className="chip failed">missing</span>}<span className="small muted mono">{r.path}</span>
+              <b>{r.name}</b>{r.ghUser && <span className="chip">{r.ghUser}</span>}{!r.exists && <span className="chip failed">missing</span>}<PathText className="small muted mono" value={r.path} />
             </div>
           ))}
           <div className="group">{account || 'GitHub'} · {loading ? 'loading…' : `${ghItems.length} repositories`}</div>

@@ -13,6 +13,7 @@ import { ConfirmButton, Money, Tabs, ago } from '../components/Common.js';
 import { PrLink } from '../components/PrLink.js';
 import { DiffView } from '../components/DiffView.js';
 import { Markdown } from '../components/Markdown.js';
+import { PathText } from '../components/PathText.js';
 
 export function TaskPage() {
   const { id, phaseRunId } = useParams<{ id: string; phaseRunId?: string }>();
@@ -35,12 +36,12 @@ export function TaskPage() {
   return (
     <>
       <div className="card">
-        <div className="row"><h2 className="grow" style={{ margin: 0 }}>{task.title}</h2><StatusChip t={task} /><Money v={task.totalCostUsd} /></div>
-        <div className="small muted" style={{ marginTop: 4 }}>{task.id} · {task.pipelineName}{segment && (segment.from !== segment.to ? <> [{segment.from} → {segment.to}]</> : <> [{segment.from}]</>)}{role === 'reviewer' && <> · <span title="this task only reviews the pull request: new commits start the review again">reviewer</span></>} · {branchUrl ? <a className="mono" href={branchUrl} target="_blank" rel="noreferrer">{task.branch}</a> : <span className="mono">{task.branch}</span>}{(baseChain ?? []).map((b) => <span key={b.branch}> ← <span className="mono">{b.branch}</span>{b.taskId ? <> (<Link href={`/tasks/${b.taskId}`}>{b.title}</Link>{b.status ? <> · {b.status}</> : null})</> : null}</span>)} · review {task.reviewMode}{task.prUrl ? <> · <PrLink url={task.prUrl} number={task.prNumber} author={task.prAuthor} /></> : null}{jiraUrl ? <> · <a href={jiraUrl} target="_blank" rel="noreferrer">{task.jiraKey}</a></> : null} · {ago(task.createdAt)} ago{automation ? <> · <span title="started by an automation rule (Settings → Automations)">created by automation <b>{automation}</b></span></> : null}</div>
+        <div className="row"><h2 className="grow wrap-any" style={{ margin: 0 }}>{task.title}</h2><StatusChip t={task} /><Money v={task.totalCostUsd} /></div>
+        <div className="small muted" style={{ marginTop: 4 }}>{task.id} · {task.pipelineName}{segment && (segment.from !== segment.to ? <> [{segment.from} → {segment.to}]</> : <> [{segment.from}]</>)}{role === 'reviewer' && <> · <span title="this task only reviews the pull request: new commits start the review again">reviewer</span></>} · {branchUrl ? <a className="mono" href={branchUrl} target="_blank" rel="noreferrer"><PathText value={task.branch} /></a> : <PathText className="mono" value={task.branch} />}{(baseChain ?? []).map((b) => <span key={b.branch}> ← <PathText className="mono" value={b.branch} />{b.taskId ? <> (<Link href={`/tasks/${b.taskId}`}>{b.title}</Link>{b.status ? <> · {b.status}</> : null})</> : null}</span>)} · review {task.reviewMode}{task.prUrl ? <> · <PrLink url={task.prUrl} number={task.prNumber} author={task.prAuthor} /></> : null}{jiraUrl ? <> · <a href={jiraUrl} target="_blank" rel="noreferrer">{task.jiraKey}</a></> : null} · {ago(task.createdAt)} ago{automation ? <> · <span title="started by an automation rule (Settings → Automations)">created by automation <b>{automation}</b></span></> : null}</div>
         {(children ?? []).length > 0 && (
           <div className="stack small">
-            <div className="muted">stacked on <span className="mono">{task.branch}</span>:</div>
-            {children.map((c) => <div key={c.id}><Link href={`/tasks/${c.id}`}>{c.title}</Link> <StatusChip t={c} /> <span className="mono muted">{c.branch}</span>{c.prUrl ? <> · <PrLink url={c.prUrl} number={c.prNumber} author={c.prAuthor} /></> : null}</div>)}
+            <div className="muted">stacked on <PathText className="mono" value={task.branch} />:</div>
+            {children.map((c) => <div key={c.id}><Link href={`/tasks/${c.id}`}>{c.title}</Link> <StatusChip t={c} /> <PathText className="mono muted" value={c.branch} />{c.prUrl ? <> · <PrLink url={c.prUrl} number={c.prNumber} author={c.prAuthor} /></> : null}</div>)}
           </div>
         )}
         <details style={{ marginTop: 8 }}><summary className="small muted">prompt</summary><pre className="small">{task.refinedPrompt ?? task.initialPrompt}</pre></details>
@@ -212,7 +213,7 @@ function CreatePrButton({ task, onDone }: { task: Task; onDone: () => void }) {
   if (!armed) return <button onClick={() => { setTitle(task.title); setArmed(true); }} title="push the branch and open a pull request into its base">Create PR</button>;
   return (
     <span className="row" style={{ gap: 4 }}>
-      <input style={{ width: 360 }} value={title} onChange={(e) => setTitle(e.target.value)} placeholder="PR title" />
+      <input style={{ width: 360, maxWidth: '100%' }} value={title} onChange={(e) => setTitle(e.target.value)} placeholder="PR title" />
       <label className="small muted"><input type="checkbox" style={{ width: 'auto' }} checked={draft} onChange={(e) => setDraft(e.target.checked)} /> draft</label>
       <button className="primary" disabled={busy || !title.trim()} onClick={() => void go()}>{busy ? 'opening…' : `Open PR → ${task.baseBranch}`}</button>
       <button disabled={busy} onClick={() => setArmed(false)}>cancel</button>
