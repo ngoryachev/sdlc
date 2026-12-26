@@ -76,7 +76,7 @@ export function Dashboard() {
         <div className="table-wrap"><table><thead><tr><th>Task</th><th>Status</th><th className="hide-sm">Phase</th><th>Cost</th><th className="hide-sm">Age</th></tr></thead>
           <tbody>{visible.map((t) => (
             <tr key={t.id}>
-              <td><Link href={`/tasks/${t.id}`}>{t.title}</Link><div className="small muted">{t.pipelineName} · <PathText className="mono" value={t.branch} />{(() => { const p = parentOf(t, tasks); return p ? <> · on <Link href={`/tasks/${p.id}`}>{p.title}</Link></> : null; })()}{t.prUrl ? <> · <PrLink url={t.prUrl} number={t.prNumber} author={t.prAuthor} /></> : null}</div></td>
+              <td><Link href={`/tasks/${t.id}`} className="wrap-any">{t.title}</Link><div className="small muted">{t.pipelineName} · <PathText className="mono" value={t.branch} />{(() => { const p = parentOf(t, tasks); return p ? <> · on <Link href={`/tasks/${p.id}`}>{p.title}</Link></> : null; })()}{t.prUrl ? <> · <PrLink url={t.prUrl} number={t.prNumber} author={t.prAuthor} /></> : null}</div></td>
               <td><StatusChip t={t} />{t.openHil ? <Link href={`/hil?task=${t.id}`} className="badge">{t.openHil}</Link> : null}</td>
               <td className="hide-sm mono small">{t.currentPhase ?? ''}</td>
               <td><Money v={t.totalCostUsd} /></td>

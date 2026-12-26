@@ -101,4 +101,5 @@ input, select, textarea { max-width: 100%; min-width: 0; }
   table.fit th:first-child { width: 7.5em; }
   table.fit td:first-child { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .row.split-sm > * { flex: 1 1 0; }
+  .repo-picker .account-select { max-width: 50%; }   /* the search field keeps half of a phone screen; on a desktop the account shows in full */
 }

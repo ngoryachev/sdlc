@@ -13,7 +13,7 @@ export function EventsPage() {
     <div className="card">
       <div className="row"><h3 className="grow" style={{ margin: 0 }}>Events</h3><input style={{ width: 240, maxWidth: '100%' }} placeholder="filter by type or task" value={filter} onChange={(e) => setFilter(e.target.value)} /></div>
       <div className="table-wrap"><table className="events"><tbody>{all.slice(0, 300).map((e) => (
-        <tr key={e.id}><td className="mono small muted">{e.id}</td><td className="small muted nowrap">{e.ts.slice(11, 19)}</td><td className="mono small">{e.type}</td><td className="mono small muted">{e.taskId}</td><td className="ev-body"><details><summary className="small">{summary(e)}</summary><pre className="small">{JSON.stringify(e.payload, null, 2)}</pre></details></td></tr>
+        <tr key={e.id}><td className="mono small muted hide-sm">{e.id}</td><td className="small muted nowrap">{e.ts.slice(11, 19)}</td><td className="mono small">{e.type}</td><td className="mono small muted hide-sm">{e.taskId}</td><td className="ev-body wrap-any"><details><summary className="small">{summary(e)}</summary><pre className="small">{JSON.stringify(e.payload, null, 2)}</pre></details></td></tr>
       ))}</tbody></table></div>
     </div>
   );

@@ -63,7 +63,7 @@ export function RepoPicker({ value, onChange }: { value: RepoChoice | null; onCh
           onBlur={() => { closeTimer.current = window.setTimeout(() => setOpen(false), 150); }}
           onChange={(e) => { setQ(e.target.value); if (!open) openFresh(); }}
         />
-        <select style={{ width: 'auto', flexShrink: 0, maxWidth: '50%' }} value={account} onChange={(e) => setAccount(e.target.value)} title="GitHub account whose repositories are listed (and used to clone a new one)">
+        <select className="account-select" style={{ width: 'auto', flexShrink: 0 }} value={account} onChange={(e) => setAccount(e.target.value)} title="GitHub account whose repositories are listed (and used to clone a new one)">
           {accounts.map((a) => <option key={a.login} value={a.login}>{a.login}{a.active ? ' · gh default' : ''}</option>)}
           {accounts.length === 0 && <option value="">no gh accounts</option>}
         </select>
