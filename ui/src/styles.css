@@ -67,3 +67,38 @@ table { width:100%; border-collapse: collapse; } th, td { text-align:left; paddi
 @media (max-width: 640px) { .row h2.hil-title { font-size: 20px; } }
 /* no slide and no fade; the confirmation and the freeze are timers in JS and stay */
 @media (prefers-reduced-motion: reduce) { .hil-card, .hil-confirm { animation: none; } }
+
+/* ---- No page is ever wider than the viewport ----
+ * A table sets its own minimum width from its cells and controls, and a page grows with whatever does not fit. So:
+ * every table sits in .table-wrap and scrolls inside it; flex and grid children may shrink below their content;
+ * controls never outgrow their box; a word that does not fit its line breaks (break-word, which leaves the min-content
+ * width and so the table layout alone); paths break only after a "/" (PathText). Below 640px a .stack-sm table turns
+ * each row into a card of labelled fields and a .fit table keeps its columns inside the screen. */
+body { overflow-wrap: break-word; }
+.table-wrap { max-width: 100%; overflow-x: auto; -webkit-overflow-scrolling: touch; }
+input, select, textarea { max-width: 100%; min-width: 0; }
+.grid2 > *, .topbar > *, .topbar nav > *, .tool-head > * { min-width: 0; }   /* not .row: a .grow there has flex-basis 0 and would collapse; its controls shrink on their own (min-width above) */
+.topbar nav { flex-wrap: wrap; min-width: 0; }
+.tabs { flex-wrap: wrap; }
+.path { overflow-wrap: break-word; }
+.wrap-any { overflow-wrap: anywhere; }
+.nowrap { white-space: nowrap; }
+.md img { max-width: 100%; height: auto; }
+@media (max-width: 820px) { .md table { display: block; max-width: 100%; overflow-x: auto; } }   /* a table in Markdown has no wrapper of its own; on a desktop it keeps its full width */
+.d2h-wrapper { max-width: 100%; }
+.events td.ev-body { width: 100%; } .events pre { overflow-wrap: anywhere; }
+@media (min-width: 641px) { .col-account { min-width: 10em; } .col-jira { width: 25%; min-width: 16em; } }
+@media (max-width: 640px) {
+  table.stack-sm, table.stack-sm > tbody, table.stack-sm > tbody > tr, table.stack-sm > tbody > tr > td { display: block; width: auto; }
+  table.stack-sm > thead { display: none; }
+  table.stack-sm > tbody > tr { display: flex; flex-direction: column; padding: 6px 0; border-bottom: 1px solid var(--line); }
+  table.stack-sm > tbody > tr > td { border-bottom: none; padding: 3px 0; min-width: 0; }
+  table.stack-sm > tbody > tr > td:empty { display: none; }
+  table.stack-sm > tbody > tr > td[data-label]::before { content: attr(data-label); display: block; font-size: 11px; color: var(--muted); margin-bottom: 1px; }
+  table.stack-sm > tbody > tr > td.stack-last { order: 9; }
+  table.fit { table-layout: fixed; }
+  table.fit th, table.fit td { padding-left: 3px; padding-right: 3px; }
+  table.fit th:first-child { width: 7.5em; }
+  table.fit td:first-child { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .row.split-sm > * { flex: 1 1 0; }
+}

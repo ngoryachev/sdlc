@@ -8,6 +8,7 @@ import { Money, ago } from '../components/Common.js';
 import { PrLink } from '../components/PrLink.js';
 import { ModelPicker } from '../components/ModelPicker.js';
 import { RepoPicker, resolveRepoPath, type RepoChoice } from '../components/RepoPicker.js';
+import { PathText } from '../components/PathText.js';
 
 const isFinished = (t: { status: string }) => (FINISHED_STATUSES as readonly string[]).includes(t.status);
 /** reviewDecision and ownReview are optional: child tasks on the task page carry a narrower shape than a full task. */
@@ -72,17 +73,17 @@ export function Dashboard() {
       <NewTaskForm />
       <div className="card">
         <div className="row"><h3 className="grow" style={{ margin: 0 }}>Tasks</h3><button disabled={syncing} onClick={syncNow} title="check PR states and merged branches on GitHub now (also runs in the background)">{syncing ? 'syncing…' : 'Sync with GitHub'}</button><label className="small muted"><input type="checkbox" style={{ width: 'auto' }} checked={showDone} onChange={(e) => toggleDone(e.target.checked)} /> show merged / closed{hidden ? ` (${hidden})` : ''}</label></div>
-        <table><thead><tr><th>Task</th><th>Status</th><th className="hide-sm">Phase</th><th>Cost</th><th className="hide-sm">Age</th></tr></thead>
+        <div className="table-wrap"><table><thead><tr><th>Task</th><th>Status</th><th className="hide-sm">Phase</th><th>Cost</th><th className="hide-sm">Age</th></tr></thead>
           <tbody>{visible.map((t) => (
             <tr key={t.id}>
-              <td><Link href={`/tasks/${t.id}`}>{t.title}</Link><div className="small muted">{t.pipelineName} · <span className="mono">{t.branch}</span>{(() => { const p = parentOf(t, tasks); return p ? <> · on <Link href={`/tasks/${p.id}`}>{p.title}</Link></> : null; })()}{t.prUrl ? <> · <PrLink url={t.prUrl} number={t.prNumber} author={t.prAuthor} /></> : null}</div></td>
+              <td><Link href={`/tasks/${t.id}`}>{t.title}</Link><div className="small muted">{t.pipelineName} · <PathText className="mono" value={t.branch} />{(() => { const p = parentOf(t, tasks); return p ? <> · on <Link href={`/tasks/${p.id}`}>{p.title}</Link></> : null; })()}{t.prUrl ? <> · <PrLink url={t.prUrl} number={t.prNumber} author={t.prAuthor} /></> : null}</div></td>
               <td><StatusChip t={t} />{t.openHil ? <Link href={`/hil?task=${t.id}`} className="badge">{t.openHil}</Link> : null}</td>
               <td className="hide-sm mono small">{t.currentPhase ?? ''}</td>
               <td><Money v={t.totalCostUsd} /></td>
               <td className="hide-sm muted small">{ago(t.createdAt)}</td>
             </tr>))}
             {visible.length === 0 && <tr><td colSpan={5} className="muted">{archive.loading ? 'loading…' : 'no tasks'}</td></tr>}
-          </tbody></table>
+          </tbody></table></div>
         {showDone && archive.cursor && <div className="row" style={{ marginTop: 8 }}><button disabled={archive.loading} onClick={() => void loadArchive(archive.cursor)}>{archive.loading ? 'loading…' : 'load older finished tasks'}</button></div>}
       </div>
     </>
@@ -166,7 +167,7 @@ function NewTaskForm() {
         <div>
           <label className="small muted">Repository</label>
           <RepoPicker value={repo} onChange={setRepo} />
-          {cfg && <div className="small muted" style={{ marginTop: 4 }}>new clones go to {cfg.reposDir}</div>}
+          {cfg && <div className="small muted" style={{ marginTop: 4 }}>new clones go to <PathText value={cfg.reposDir} /></div>}
           <div className="row" style={{ marginTop: 6 }}>
             <div><label className="small muted">Work on</label>
               <select value={source} onChange={(e) => setSource(e.target.value as Source)} disabled={!!pl?.needsPr}><option value="new">a new branch</option><option value="branch">an existing branch</option><option value="pr">a pull request</option></select></div>

@@ -15,9 +15,9 @@ export function ModelPicker({ phases, models, value, onChange, inheritLabel = 'i
   };
   const known = new Set(models.map((m) => m.value));
   return (
-    <table className="small"><thead><tr><th>phase</th><th>model</th><th>effort</th></tr></thead><tbody>
+    <div className="table-wrap"><table className="small fit"><thead><tr><th>phase</th><th>model</th><th>effort</th></tr></thead><tbody>
       {phases.map((p) => { const cur = value[p] ?? {}; return (
-        <tr key={p}><td className="mono">{p}</td>
+        <tr key={p}><td className="mono" title={p}>{p}</td>
           <td><select value={cur.model ?? ''} onChange={(e) => set(p, 'model', e.target.value)}>
             <option value="">{inheritLabel}</option>
             {cur.model && !known.has(cur.model) && <option value={cur.model}>{cur.model}</option>}
@@ -27,6 +27,6 @@ export function ModelPicker({ phases, models, value, onChange, inheritLabel = 'i
             <option value="">{inheritLabel}</option>{EFFORTS.map((x) => <option key={x} value={x}>{x}</option>)}
           </select></td>
         </tr>); })}
-    </tbody></table>
+    </tbody></table></div>
   );
 }

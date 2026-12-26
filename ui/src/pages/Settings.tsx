@@ -7,6 +7,7 @@ import { mergeAutomation } from '../lib/automationForm.js';
 import { suggestLogins } from '../lib/logins.js';
 import { useStore } from '../lib/store.js';
 import { EFFORTS, ModelPicker } from '../components/ModelPicker.js';
+import { PathText } from '../components/PathText.js';
 
 const PHASE_TYPES = ['clarify', 'plan', 'implement', 'self_check', 'test', 'review', 'qa'];
 
@@ -65,13 +66,13 @@ export function SettingsPage() {
             <label className="small muted" style={{ marginTop: 6, display: 'block' }}>Reading language (the Translate button at a checkpoint)</label>
             <select value={readingLang} onChange={(e) => setReadingLang(e.target.value as TranslateLang)}>{TRANSLATE_LANGS.map((l) => <option key={l} value={l}>{TRANSLATE_LANG_NAMES[l]}</option>)}</select>
             <div className="small muted">kept in this browser, not in config.yaml; translation is on demand, for reading only — the pipeline always writes in English, whatever language a task is written in, because that text goes on GitHub</div>
-            <div className="small muted" style={{ marginTop: 10 }}>public URL <span className="mono">{cfg.publicUrl}</span> · repos dir <span className="mono">{cfg.reposDir}</span></div>
+            <div className="small muted" style={{ marginTop: 10 }}>public URL <PathText className="mono" value={cfg.publicUrl} /> · repos dir <PathText className="mono" value={cfg.reposDir} /></div>
             <div className="small muted" style={{ marginTop: 4 }}>telegram: {cfg.telegram.enabled ? (cfg.telegram.configured ? `enabled · chat ${cfg.telegram.chatId ?? '(unset: message the bot, see server log)'}` : 'enabled but no bot_token') : 'disabled'} {cfg.telegram.configured && <button onClick={() => api.telegramTest().then((r) => toast(r.ok ? 'sent' : r.error ?? 'failed', r.ok ? 'info' : 'error')).catch((e) => toast(e.message, 'error'))}>send test</button>}</div>
           </div>
         </div>
         <h4 style={{ marginBottom: 4 }}>Models</h4>
         <div className="small muted" style={{ marginBottom: 6 }}>Resolution at every phase start: task override → per-phase below → default below → pipeline yaml. {modelsErr ? <span className="chip failed">model list unavailable: {modelsErr}</span> : `${models.length} models from the CLI`}</div>
-        <div className="row">
+        <div className="row split-sm">
           <div className="grow"><label className="small muted">Default model</label>
             <select value={form.model} onChange={(e) => setForm({ ...form, model: e.target.value })}><option value="">pipeline default</option>{form.model && !known.has(form.model) && <option value={form.model}>{form.model}</option>}{models.map((m) => <option key={m.value} value={m.value} title={m.description}>{m.displayName} ({m.value})</option>)}</select></div>
           <div><label className="small muted">Default effort</label>
@@ -108,22 +109,22 @@ function RepoAccountsCard({ repos, onChanged }: { repos: Config['repos']; onChan
     <div className="card">
       <h4 style={{ marginTop: 0 }}>Repositories</h4>
       <div className="small muted" style={{ marginBottom: 6 }}>Each repository is worked on with its own GitHub account (push, PRs, merges), independent of the account active in gh. "auto" picks the first logged-in account that can push there. The Jira base URL turns the issue key of a task into a link on the task page, in the checkpoints, in Telegram and in the pull request body.</div>
-      <table><thead><tr><th></th><th>repository</th><th>path</th><th>GitHub account</th><th>Jira base URL</th></tr></thead><tbody>
+      <div className="table-wrap"><table className="stack-sm"><thead><tr><th></th><th>repository</th><th>path</th><th>GitHub account</th><th>Jira base URL</th></tr></thead><tbody>
         {repos.map((r) => (
           <Fragment key={r.path}>
-            <tr><td><button style={{ width: 'auto', whiteSpace: 'nowrap' }} title="files given to phases as environment variables" onClick={() => setOpen(open === r.name ? null : r.name)}>{open === r.name ? '▾' : '▸'} files{r.files.length ? ` (${r.files.length})` : ''}</button></td>
-              <td><b>{r.name}</b></td><td className="mono small muted" style={{ wordBreak: 'break-all' }}>{r.path}</td>
-              <td style={{ minWidth: '10em' }}><select style={{ height: CONTROL_HEIGHT }} value={r.ghUser ?? ''} onChange={(e) => void set(r.name, e.target.value)}>
+            <tr><td className="stack-last"><button style={{ width: 'auto', whiteSpace: 'nowrap' }} title="files given to phases as environment variables" onClick={() => setOpen(open === r.name ? null : r.name)}>{open === r.name ? '▾' : '▸'} files{r.files.length ? ` (${r.files.length})` : ''}</button></td>
+              <td><b>{r.name}</b></td><td className="mono small muted" data-label="path"><PathText value={r.path} /></td>
+              <td className="col-account" data-label="GitHub account"><select style={{ height: CONTROL_HEIGHT }} value={r.ghUser ?? ''} onChange={(e) => void set(r.name, e.target.value)}>
                 <option value="">auto</option>
                 {accounts.map((a) => <option key={a.login} value={a.login}>{a.login}{a.active ? ' (gh default)' : ''}</option>)}
                 {r.ghUser && !accounts.some((a) => a.login === r.ghUser) && <option value={r.ghUser}>{r.ghUser} (not logged in)</option>}
               </select></td>
-              <td style={{ width: '25%', minWidth: '16em' }}><input key={r.jiraUrl ?? ''} style={{ height: CONTROL_HEIGHT }} defaultValue={r.jiraUrl ?? ''} placeholder="https://company.atlassian.net" onBlur={(e) => void setJira(e.currentTarget, r.name, r.jiraUrl)} onKeyDown={(e) => { if (e.key === 'Enter') e.currentTarget.blur(); }} /></td></tr>
+              <td className="col-jira" data-label="Jira base URL"><input key={r.jiraUrl ?? ''} style={{ height: CONTROL_HEIGHT }} defaultValue={r.jiraUrl ?? ''} placeholder="https://company.atlassian.net" onBlur={(e) => void setJira(e.currentTarget, r.name, r.jiraUrl)} onKeyDown={(e) => { if (e.key === 'Enter') e.currentTarget.blur(); }} /></td></tr>
             {open === r.name && <tr><td></td><td colSpan={4}><RepoFiles repo={r.name} onChanged={onChanged} /></td></tr>}
           </Fragment>
         ))}
         {repos.length === 0 && <tr><td colSpan={5} className="muted">none registered</td></tr>}
-      </tbody></table>
+      </tbody></table></div>
     </div>
   );
 }
@@ -158,20 +159,20 @@ function RepoFiles({ repo, onChanged }: { repo: string; onChanged: () => void })
   return (
     <div style={{ padding: '4px 0 10px' }}>
       <div className="small muted">Every Claude phase, shell phase and <span className="mono">setup_command</span> of a task in this repository runs with these variables set to the file's path on the server (max 10 MB each, stored outside the repo with mode 0600). Names starting with <span className="mono">SDLC_</span> are refused (they never reach a phase), as are names the phase itself needs (<span className="mono">PATH</span>, <span className="mono">HOME</span>, …). The contents are never shown or downloaded.</div>
-      <table style={{ marginTop: 6 }}><tbody>
+      <div className="table-wrap" style={{ marginTop: 6 }}><table className="stack-sm"><tbody>
         {(files ?? []).map((f) => (
           <tr key={f.env}>
             <td className="mono">${f.env}</td>
-            <td className="small">{f.filename}{f.missing && <span className="chip failed" style={{ marginLeft: 6 }}>missing on disk</span>}</td>
-            <td className="small muted">{SIZE(f.size)}</td>
-            <td className="small muted">{f.mtime ? new Date(f.mtime).toLocaleString() : '—'}</td>
-            <td><label className="small" style={{ cursor: 'pointer' }}>replace<input key={pick} type="file" style={{ display: 'none' }} disabled={busy} onChange={(e) => { const x = e.target.files?.[0]; if (x) void upload(f.env, x); }} /></label></td>
-            <td><button style={{ width: 'auto' }} disabled={busy} onClick={() => void remove(f.env)}>delete</button></td>
+            <td className="small" data-label="file">{f.filename}{f.missing && <span className="chip failed" style={{ marginLeft: 6 }}>missing on disk</span>}</td>
+            <td className="small muted" data-label="size">{SIZE(f.size)}</td>
+            <td className="small muted" data-label="modified">{f.mtime ? new Date(f.mtime).toLocaleString() : '—'}</td>
+            <td><div className="row" style={{ gap: 12 }}><label className="small" style={{ cursor: 'pointer' }}>replace<input key={pick} type="file" style={{ display: 'none' }} disabled={busy} onChange={(e) => { const x = e.target.files?.[0]; if (x) void upload(f.env, x); }} /></label>
+              <button style={{ width: 'auto' }} disabled={busy} onClick={() => void remove(f.env)}>delete</button></div></td>
           </tr>
         ))}
         {files !== null && files.length === 0 && <tr><td className="muted small">no files for this repository</td></tr>}
         {files === null && <tr><td className="muted small">loading…</td></tr>}
-      </tbody></table>
+      </tbody></table></div>
       <div className="row" style={{ marginTop: 6 }}>
         <input style={{ width: 260 }} className="mono" placeholder="ENV_VARIABLE_NAME" value={env} onChange={(e) => setEnv(e.target.value)} />
         <label className="small" style={{ cursor: env.trim() && !busy ? 'pointer' : 'default', opacity: env.trim() && !busy ? 1 : 0.5 }}>
@@ -222,15 +223,15 @@ function AutomationsCard({ repos, pipelines }: { repos: string[]; pipelines: Pip
     <div className="card">
       <h4 style={{ marginTop: 0 }}>Automations</h4>
       <div className="small muted" style={{ marginBottom: 6 }}>On every GitHub polling tick, each enabled rule looks at the open pull requests of its repositories and starts a task for those opened by the listed authors, once per pull request (closing the task or reopening the pull request does not start another). Pull requests the repository's account has already reviewed are skipped. Automation-created tasks follow the ordinary reviewer behaviour, including approve-on-clean; findings are posted only through the human checkpoint, unless the rule answers that checkpoint automatically. Any other pipeline than a review one does to the pull request's branch whatever that pipeline does, with its own checkpoints or none. Nothing runs while the polling interval is "off".</div>
-      <table><thead><tr><th>on</th><th>rule</th><th>repositories</th><th>authors</th><th>pipeline</th><th>started</th><th></th></tr></thead><tbody>
+      <div className="table-wrap"><table className="stack-sm"><thead><tr><th>on</th><th>rule</th><th>repositories</th><th>authors</th><th>pipeline</th><th>started</th><th></th></tr></thead><tbody>
         {(rules ?? []).map((r) => (
           <Fragment key={r.name}>
             <tr>
-              <td><input type="checkbox" style={{ width: 'auto' }} title={r.enabled ? 'enabled' : 'disabled'} disabled={busy} checked={r.enabled} onChange={() => toggle(r)} /></td>
+              <td data-label="on"><input type="checkbox" style={{ width: 'auto' }} title={r.enabled ? 'enabled' : 'disabled'} disabled={busy} checked={r.enabled} onChange={() => toggle(r)} /></td>
               <td><b>{r.name}</b><div className="small muted">{r.on}{r.where.draft ? ' · drafts too' : ''}{r.where.base.length ? ` · base ${r.where.base.join(', ')}` : ''} · {r.limit.per_tick} per tick</div></td>
-              <td className="small">{r.repos.map((x) => <div key={x}>{x}{!repos.includes(x) && <span className="chip failed" style={{ marginLeft: 6 }}>not configured</span>}</div>)}</td>
-              <td className="small">{r.where.authors.join(', ')}</td>
-              <td className="small">{r.do.pipeline} <span className="muted">· review {r.do.review_mode}{r.do.auto_answer_review ? ' · auto-answer' : ''}</span></td>
+              <td className="small" data-label="repositories">{r.repos.map((x) => <div key={x}>{x}{!repos.includes(x) && <span className="chip failed" style={{ marginLeft: 6 }}>not configured</span>}</div>)}</td>
+              <td className="small" data-label="authors">{r.where.authors.join(', ')}</td>
+              <td className="small" data-label="pipeline">{r.do.pipeline} <span className="muted">· review {r.do.review_mode}{r.do.auto_answer_review ? ' · auto-answer' : ''}</span></td>
               <td><button style={{ width: 'auto' }} title="tasks this rule has started" onClick={() => setOpen(open === r.name ? null : r.name)}>{open === r.name ? '▾' : '▸'} tasks ({r.ledgerCount})</button></td>
               <td><div className="row" style={{ gap: 6 }}><button style={{ width: 'auto' }} disabled={busy} onClick={() => setEditing({ rule: strip(r), isNew: false })}>edit</button><button style={{ width: 'auto' }} className="danger" disabled={busy} onClick={() => remove(r)}>delete</button></div></td>
             </tr>
@@ -239,7 +240,7 @@ function AutomationsCard({ repos, pipelines }: { repos: string[]; pipelines: Pip
         ))}
         {rules !== null && rules.length === 0 && <tr><td colSpan={7} className="muted">no rules</td></tr>}
         {rules === null && <tr><td colSpan={7} className="muted">loading…</td></tr>}
-      </tbody></table>
+      </tbody></table></div>
       {editing
         ? <AutomationForm key={editing.isNew ? '(new)' : editing.rule.name} initial={editing.rule} latest={latest} isNew={editing.isNew} repos={repos} pipelines={pipelines} busy={busy} onSave={(rule) => void save(rule, editing.isNew)} onCancel={() => setEditing(null)} />
         : <div className="row" style={{ marginTop: 10 }}><button style={{ width: 'auto' }} onClick={() => setEditing({ rule: NEW_RULE, isNew: true })}>Add a rule</button></div>}
@@ -255,15 +256,15 @@ function AutomationLedger({ name }: { name: string }) {
   if (entries === null) return <div className="small muted">loading…</div>;
   if (!entries.length) return <div className="small muted">this rule has not started a task yet</div>;
   return (
-    <table><tbody>
+    <div className="table-wrap"><table className="stack-sm"><tbody>
       {entries.map((e) => (
         <tr key={e.eventKey}>
-          <td className="mono small">{e.eventKey}</td>
+          <td className="mono small"><PathText value={e.eventKey} /></td>
           <td className="small">{e.task ? <><Link href={`/tasks/${e.taskId}`}>{e.task.title}</Link> <span className={`chip ${e.task.status}`}>{e.task.status}</span></> : <span className="muted">{e.taskId} (task no longer exists)</span>}</td>
           <td className="small muted">{new Date(e.createdAt).toLocaleString()}</td>
         </tr>
       ))}
-    </tbody></table>
+    </tbody></table></div>
   );
 }
 
@@ -310,7 +311,7 @@ function Chips({ value, onChange, placeholder, suggest }: { value: string[]; onC
     return true;
   };
   const input = (
-    <input style={{ width: 200 }} value={text} placeholder={placeholder} onChange={(e) => { setText(e.target.value); if (suggest) { setOpen(!!e.target.value.trim()); setActive(null); } }} onBlur={add}
+    <input style={{ width: 200, maxWidth: '100%' }} value={text} placeholder={placeholder} onChange={(e) => { setText(e.target.value); if (suggest) { setOpen(!!e.target.value.trim()); setActive(null); } }} onBlur={add}
       {...(suggest && { onFocus: suggest.onFocus, autoComplete: 'off', role: 'combobox', 'aria-autocomplete': 'list' as const, 'aria-expanded': expanded, 'aria-controls': expanded ? listId : undefined, 'aria-activedescendant': activeIndex >= 0 ? `${listId}-${activeIndex}` : undefined })}
       onKeyDown={(e) => { if (suggest && dropdownKey(e)) return; if (e.key === 'Enter' || e.key === ',') { e.preventDefault(); add(); } else if (e.key === 'Backspace' && !text && value.length) onChange(value.slice(0, -1)); }} />
   );
